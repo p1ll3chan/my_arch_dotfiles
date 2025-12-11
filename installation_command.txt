@@ -1,0 +1,4 @@
+git clone https://github.com/p1ll3chan/dotfiles
+cd dotfiles
+chmod +x install.sh
+./install.sh

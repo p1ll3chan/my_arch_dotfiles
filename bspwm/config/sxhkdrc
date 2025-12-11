@@ -1,0 +1,264 @@
+#  ███████╗██╗  ██╗██╗  ██╗██╗  ██╗██████╗ ██████╗  ██████╗
+#  ██╔════╝╚██╗██╔╝██║  ██║██║ ██╔╝██╔══██╗██╔══██╗██╔════╝
+#  ███████╗ ╚███╔╝ ███████║█████╔╝ ██║  ██║██████╔╝██║
+#  ╚════██║ ██╔██╗ ██╔══██║██╔═██╗ ██║  ██║██╔══██╗██║
+#  ███████║██╔╝ ██╗██║  ██║██║  ██╗██████╔╝██║  ██║╚██████╗
+#  ╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═════╝ ╚═╝  ╚═╝ ╚═════╝
+#	z0mbi3			https://github.com/gh0stzk/dotfiles
+#
+
+# Show help
+alt + F1
+	OpenApps --KeyHelp
+
+############################
+# ----- Applications ----- #
+############################
+
+# Open Terminal (Normal & Floating)
+super + Return
+	OpenApps --terminal
+
+# Open floating Terminal
+super + alt + Return
+	OpenApps --floating
+
+# App launcher
+super + @space
+	OpenApps --menu
+
+# Theme Selector
+alt + @space
+	RiceSelector
+
+# Open Thunar file manager
+super + e
+	thunar
+
+# Open Vivaldi browser
+super + g
+	vivaldi
+
+# Open VS Code
+super + v
+	com.visualstudio.code
+
+# ----- Your Apps ----- #
+
+# Apps (browser, editor, filemanager)
+super + {f,c,e}
+	OpenApps --{browser,editor,filemanager}
+
+# Terminal apps (yazi, nvim, ncmpcpp)
+super + {y,m}
+	OpenApps --{yazi,music}
+
+# Media apps (Pavucontrol, Telegram, Whatsapp)
+super + shift + {p,t,w}
+	OpenApps --{soundcontrol,telegram,whats}
+
+# Rice Editor App
+super + r
+    RiceEditor
+
+# ----- Rofi Applets ----- #
+
+#Terminal Selector (alt + t as well)
+alt + t
+	Term --selecterm
+
+# Random wallpaper (super + w)
+super + w
+	WallSelect
+
+# Mount Android phones
+super + alt + a
+	OpenApps --android
+
+# Network Manager
+super + n
+	OpenApps --netmanager
+
+# Clipboard
+alt + c
+	OpenApps --clipboard
+
+# Screenshot (super + s and super + alt + s)
+super + shift + s
+	OpenApps --screenshot
+
+# Bluetooth
+super + b
+	OpenApps --bluetooth
+
+# PowerMenu
+super + p
+	OpenApps --powermenu
+
+# Rofi style
+alt + l
+    RofiLauncher --choose-style
+
+# Keyboard Layout Applet
+alt + k
+	OpenApps --keyboard
+
+# ----- Environment Apps ----- #
+
+# Scratchpad
+super + alt + o
+	OpenApps --scratch
+
+# jgmenu
+~button3
+  xqp 0 $(xdo id -N Bspwm -n root) && jgmenu --csv-file=~/.config/bspwm/src/config/jgmenu.txt --config-file=~/.config/bspwm/src/config/jgmenurc
+
+#Screen Lock
+super + l
+	ScreenLocker
+l
+# Power off, Reboot, Log out, Lockscreen, kill an app, soft reload
+ctrl + super + alt + {p,r,q,l,k,s}
+	{systemctl poweroff, systemctl reboot,bspc quit,ScreenLocker,xkill,SoftReload}
+
+# Hide/Show Bar (Polybar and/or eww)
+super + alt + {h,u}
+	HideBar {-h,-u}
+
+# Change transparency on focused window
+ctrl + alt + {plus,minus,t}
+	picom-trans {-c -3,-c +3,-c -d}
+
+# Manage brightness
+XF86MonBrightness{Up,Down}
+	sh Brightness {up,down}
+
+# Volume control
+XF86Audio{RaiseVolume,LowerVolume,Mute}
+	Volume{ --inc, --dec, --toggle}
+
+# Music Control
+XF86Audio{Next,Prev,Play,Stop}
+	MediaControl {--next,--previous,--toggle,--stop}
+
+#####################
+# ----- Bspwm ----- #
+#####################
+
+# Reload BSPWM
+super + alt + r
+	bspc wm -r
+
+# Close or kill window
+super + q
+	bspc node -c
+
+super + shift + q
+	bspc node -k
+
+# Close or kill nodes (alternative)
+super + {_,shift + }q
+	bspc node -{c,k}
+
+# Close all nodes in current desktop
+super + ctrl + x
+	bspc query -N -d | xargs -I id -n 1 bspc node id -c
+
+# Reload sxhkd keybindings
+super + Escape
+	pkill -USR1 -x sxhkd; dunstify -u low -i ~/.config/bspwm/src/assets/reload.svg 'sxhkd' 'The configuration file has been reloaded successfully!'
+
+#####
+
+# Alternate between tiled and monocle layout
+super + alt + m
+	bspc desktop -l next
+
+# Set the window state (tiled, pseudo_tiled, floating, fullscreen)
+super + alt + {t,shift + t,s,f}
+	bspc node -t {tiled,pseudo_tiled,floating,fullscreen}
+
+# Set the node flags (marked, locked, sticky, private)
+ctrl + alt {m,x,s,p}
+	bspc node -g {marked,locked,sticky,private}
+
+# Hide/Unhide window
+ctrl + alt + h
+	BspHideNode
+
+# Show hidden nodes one by one
+ctrl + alt + h
+	bspc node $(bspc query -N -n .hidden.local.window | head -n1) --flag hidden=off
+
+# Rotate desktop
+ctrl + Tab
+	bspc node @/ --rotate {90,-90}
+
+# Switch workspace
+super + {Left,Right}
+	bspc desktop -f {prev,next}
+
+# Focus or send to the given desktop
+super + {_,ctrl + }{1-9,0}
+	bspc {desktop -f,node -d} '^{1-9,10}'
+
+# Send focused Node to workspace directionally
+super + ctrl + {Left,Right}
+	bspc node -d {prev,next} '--follow'
+
+# Node switcher
+alt + Tab
+    rofi \
+        -theme $HOME/.config/bspwm/config/rofi-themes/Windows.rasi \
+        -show window -window-thumbnail \
+        -window-hide-active-window true \
+        -kb-accept-entry "!Alt-Tab,Return" \
+        -kb-element-next "Alt-Tab"
+
+# Focus the node in the given direction
+super + alt + {Left,Down,Up,Right}
+	{ DIR=west FALLBACK=prev; , DIR=south; , DIR=north; , DIR=east FALLBACK=next; } \
+	bspc node -f $DIR.!sticky.!hidden.local || bspc node -f $FALLBACK.leaf.!sticky.!hidden.local
+
+# Swap Nodes
+ctrl + alt + {Left,Down,Up,Right}
+	bspc node -s {west,south,north,east}.local
+
+# Focus the last node/desktop
+ctrl + shift {comma,period}
+	bspc {node,desktop} -f last
+
+# Preselect the direction (horizontal, vertical or cancel)
+super + ctrl {h,v,q}
+	bspc node -p {east,south,cancel}
+
+# Balance desktop's nodes
+super + ctrl + b
+	bspc node @/ -B
+
+# Increase/decrease Node size
+super + alt + {plus,minus}
+	{ \
+       bspc node -z top_right 20 -20 ; bspc node -z bottom_left -20 20; \
+    ,  bspc node -z top_right -20 20 ; bspc node -z bottom_left 20 -20; \
+    }
+
+# Increase/decrease FLOATING node size (zoom in/out)
+super + ctrl + {plus,minus}
+	{ \
+	  xdotool getactivewindow windowmove --relative -- -50 -25 ; xdo resize -w +100 -h +50; \
+	, xdotool getactivewindow windowmove --relative -- +50 +25 ; xdo resize -w -100 -h -50; \
+	}
+
+# Move floating window
+super + shift + {Left,Down,Up,Right}
+	bspc node -v {-20 0,0 20,0 -20,20 0}
+
+#-----------------
+
+# Slidding Gesture
+
+libinput-gestures-setup autostart
+libinput-gestures-setup start
+
+# -----------------------------------------------------------
