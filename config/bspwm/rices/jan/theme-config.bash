@@ -103,7 +103,7 @@ geany_theme="z0mbi3-CyberPunk"
 # - CustomImage	(Sets a specific image as wallpaper)
 # - CustomAnimated (Set an animated wallpaper. "mp4, mkv, gif")
 # - Slideshow (Change randomly every 15 minutes your wallpaper from Walls rice directory)
-ENGINE="Theme"
+ENGINE="CustomImage"
 CUSTOM_DIR="/path/to/dir"
-CUSTOM_WALL="/path/to/image"
-CUSTOM_ANIMATED="$HOME/.config/bspwm/src/assets/animated_wall-1.mp4"
+CUSTOM_WALL="/home/p1ll3chan/Pictures/wall_2/spider-man-miles.jpg"
+CUSTOM_ANIMATED="$HOME/.config/bspwm/config/assets/animated_wall-1.mp4"

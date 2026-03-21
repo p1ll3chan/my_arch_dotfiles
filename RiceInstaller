@@ -6,8 +6,8 @@
 #  ██║  ██║██║╚██████╗███████╗    ██║██║ ╚████║███████║   ██║   ██║  ██║███████╗███████╗███████╗██║  ██║
 #  ╚═╝  ╚═╝╚═╝ ╚═════╝╚══════╝    ╚═╝╚═╝  ╚═══╝╚══════╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝╚═╝  ╚═╝
 #
-#	Author	-	gh0stzk
-#	Repo	-	https://github.com/gh0stzk/dotfiles
+#	Author	-	gh0stzk / Modded by p1ll3chan
+#	Repo	-	https://github.com/p1ll3chan/dotfiles
 #	Last updated	-	24.03.2025 08:58:16
 #
 #	RiceInstaller - Script to install my dotfiles
@@ -221,9 +221,9 @@ add_chaotic_repo() {
     sleep 3
 }
 
-install_dependencies() {
+install_packages() {
     clear
-    logo "Installing needed packages from official repositories..."
+    logo "Installing packages"
     sleep 2
 
     # Ensure reflector is installed and update mirrorlist
@@ -232,241 +232,49 @@ install_dependencies() {
     sudo reflector --verbose --age 12 --fastest 10 --score 10 --protocol https --latest 5 --sort rate --save /etc/pacman.d/mirrorlist
     sudo pacman -Syy
 
-    # List of dependencies
-    dependencies="alacritty base-devel bat brightnessctl bspwm clipcat dunst eza feh fzf thunar tumbler gvfs-mtp firefox geany git imagemagick jq jgmenu kitty libwebp maim mpc mpd mpv neovim ncmpcpp npm pamixer pacman-contrib papirus-icon-theme picom playerctl polybar lxsession-gtk3 python-gobject redshift rofi rustup sxhkd tmux xclip xdg-user-dirs xdo xdotool xsettingsd xorg-xdpyinfo xorg-xkill xorg-xprop xorg-xrandr xorg-xsetroot xorg-xwininfo yazi zsh zsh-autosuggestions zsh-history-substring-search zsh-syntax-highlighting ttf-inconsolata ttf-jetbrains-mono ttf-jetbrains-mono-nerd ttf-terminus-nerd ttf-ubuntu-mono-nerd webp-pixbuf-loader"
+    # Ensure paru is available
+    if ! is_installed "paru-bin" && ! is_installed "paru"; then
+        printf "%b\n" "${BLD}${CYE}Installing paru...${CNC}"
+        sudo pacman -S --noconfirm paru-bin 2>&1 | tee -a "$ERROR_LOG" >/dev/null
+    fi
 
-    printf "\n%b\n\n" "${BLD}${CBL}Checking for required packages...${CNC}"
-    sleep 2
+    if [ -f "$HOME/dotfiles/packages.txt" ]; then
+        pkg_list=$(cat "$HOME/dotfiles/packages.txt" | tr '\n' ' ')
+        count=$(echo "$pkg_list" | wc -w)
+        printf "%b\n\n" "${BLD}${CBL}Checking and installing $count packages from packages.txt...${CNC}"
+        sleep 2
 
-    # Detect missing packages
-    missing_pkgs=""
-    for pkg in $dependencies; do
-        if ! is_installed "$pkg"; then
-            missing_pkgs="$missing_pkgs $pkg"
-            printf "%b\n" " ${BLD}${CYE}$pkg ${CRE}not installed${CNC}"
-        else
-            printf "%b\n" "${BLD}${CGR}$pkg ${CBL}already installed${CNC}"
-        fi
-    done
-
-    # Batch installation if needed
-    if [ -n "$(printf "%s" "$missing_pkgs" | tr -s ' ')" ]; then
-        count=$(printf "%s" "$missing_pkgs" | wc -w)
-        printf "\n%b\n\n" "${BLD}${CYE}Installing $count packages, please wait...${CNC}"
-
-        if sudo pacman -S --noconfirm $missing_pkgs 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            # Verify complete installation
-            failed_pkgs=""
-            for pkg in $missing_pkgs; do
-                if ! is_installed "$pkg"; then
-                    failed_pkgs="$failed_pkgs $pkg"
-                    log_error "Failed to install: $pkg"
-                fi
-            done
-
-            # Show final results
-            if [ -z "$(printf "%s" "$failed_pkgs" | tr -s ' ')" ]; then
-                printf "%b\n\n" "${BLD}${CGR}All packages installed successfully!${CNC}"
-            else
-                fail_count=$(printf "%s" "$failed_pkgs" | wc -w)
-                printf "%b\n" "${BLD}${CRE}Failed to install $fail_count packages:${CNC}"
-                printf "%b\n\n" "  ${BLD}${CYE}$(printf "%s" "$failed_pkgs")${CNC}"
-            fi
+        if paru -S --needed --noconfirm $pkg_list 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
+            printf "\n%b\n\n" "${BLD}${CGR}All packages installed successfully!${CNC}"
         else
             log_error "Critical error during batch installation"
             printf "%b\n" "${BLD}${CRE}Installation failed! Check log for details${CNC}"
             return 1
         fi
     else
-        printf "%b\n" "\n${BLD}${CGR}All dependencies are already installed!${CNC}"
+        log_error "packages.txt not found!"
+        printf "%b\n" "${BLD}${CRE}Could not find packages.txt in $HOME/dotfiles!${CNC}"
+        return 1
     fi
-
-    sleep 3
-}
-
-install_gh0stzk_dependencies() {
-    clear
-    logo "Installing needed packages from gh0stzk repository..."
-    sleep 2
-
-    # List of dependencies
-    gh0stzk_dependencies="gh0stzk-gtk-themes gh0stzk-cursor-qogirr gh0stzk-icons-beautyline gh0stzk-icons-candy gh0stzk-icons-catppuccin-mocha gh0stzk-icons-dracula gh0stzk-icons-glassy gh0stzk-icons-gruvbox-plus-dark gh0stzk-icons-hack gh0stzk-icons-luv gh0stzk-icons-sweet-rainbow gh0stzk-icons-tokyo-night gh0stzk-icons-vimix-white gh0stzk-icons-zafiro gh0stzk-icons-zafiro-purple"
-
-    printf "%b\n\n" "${BLD}${CBL}Checking for required packages...${CNC}"
-    sleep 2
-
-    # Detect missing packages
-    missing_gh0stzk_pkgs=""
-    for pkg in $gh0stzk_dependencies; do
-        if ! is_installed "$pkg"; then
-            missing_gh0stzk_pkgs="$missing_gh0stzk_pkgs $pkg"
-            printf "%b\n" " ${BLD}${CYE}$pkg ${CRE}not installed${CNC}"
-        else
-            printf "%b\n" "${BLD}${CGR}$pkg ${CBL}already installed${CNC}"
-        fi
-    done
-
-    # Batch installation if needed
-    if [ -n "$(printf "%s" "$missing_gh0stzk_pkgs" | tr -s ' ')" ]; then
-        count=$(printf "%s" "$missing_gh0stzk_pkgs" | wc -w)
-        printf "\n%b\n\n" "${BLD}${CYE}Installing $count packages, please wait...${CNC}"
-
-        if sudo pacman -S --noconfirm $missing_gh0stzk_pkgs 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            # Verify complete installation
-            failed_gh0stzk_pkgs=""
-            for pkg in $missing_gh0stzk_pkgs; do
-                if ! is_installed "$pkg"; then
-                    failed_gh0stzk_pkgs="$failed_gh0stzk_pkgs $pkg"
-                    log_error "Failed to install: $pkg"
-                fi
-            done
-
-            # Show final results
-            if [ -z "$(printf "%s" "$failed_gh0stzk_pkgs" | tr -s ' ')" ]; then
-                printf "%b\n\n" "${BLD}${CGR}All packages installed successfully!${CNC}"
-            else
-                fail_count=$(printf "%s" "$failed_gh0stzk_pkgs" | wc -w)
-                printf "%b\n" "${BLD}${CRE}Failed to install $fail_count packages:${CNC}"
-                printf "%b\n\n" "  ${BLD}${CYE}$(printf "%s" "$failed_gh0stzk_pkgs")${CNC}"
-            fi
-        else
-            log_error "Critical error during batch installation"
-            printf "%b\n" "${BLD}${CRE}Installation failed! Check log for details${CNC}"
-            return 1
-        fi
-    else
-        printf "\n%b\n" "${BLD}${CGR}All dependencies are already installed!${CNC}"
-    fi
-
-    sleep 3
-}
-
-install_chaotic_dependencies() {
-    clear
-    logo "Installing needed packages from chaotic repository..."
-    sleep 2
-
-    # List of dependencies
-    chaotic_dependencies="paru eww-git i3lock-color simple-mtpfs fzf-tab-git"
-
-    printf "%b\n\n" "${BLD}${CBL}Checking for required packages...${CNC}"
-    sleep 2
-
-    # Detect missing packages
-    missing_chaotic_pkgs=""
-    for pkg in $chaotic_dependencies; do
-        if ! is_installed "$pkg"; then
-            missing_chaotic_pkgs="$missing_chaotic_pkgs $pkg"
-            printf "%b\n" " ${BLD}${CYE}$pkg ${CRE}not installed${CNC}"
-        else
-            printf "%b\n" "${BLD}${CGR}$pkg ${CBL}already installed${CNC}"
-        fi
-    done
-
-    # Batch installation if needed
-    if [ -n "$(printf "%s" "$missing_chaotic_pkgs" | tr -s ' ')" ]; then
-        count=$(printf "%s" "$missing_chaotic_pkgs" | wc -w)
-        printf "\n%b\n\n" "${BLD}${CYE}Installing $count packages, please wait...${CNC}"
-
-        if sudo pacman -S --noconfirm $missing_chaotic_pkgs 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            # Verify complete installation
-            failed_chaotic_pkgs=""
-            for pkg in $missing_chaotic_pkgs; do
-                if ! is_installed "$pkg"; then
-                    failed_chaotic_pkgs="$failed_chaotic_pkgs $pkg"
-                    log_error "Failed to install: $pkg"
-                fi
-            done
-
-            # Show final results
-            if [ -z "$(printf "%s" "$failed_chaotic_pkgs" | tr -s ' ')" ]; then
-                printf "%b\n\n" "${BLD}${CGR}All packages installed successfully!${CNC}"
-            else
-                fail_count=$(printf "%s" "$failed_chaotic_pkgs" | wc -w)
-                printf "%b\n" "${BLD}${CRE}Failed to install $fail_count packages:${CNC}"
-                printf "%b\n\n" "  ${BLD}${CYE}$(printf "%s" "$failed_chaotic_pkgs")${CNC}"
-            fi
-        else
-            log_error "Critical error during batch installation"
-            printf "%b\n" "${BLD}${CRE}Installation failed! Check log for details${CNC}"
-            return 1
-        fi
-    else
-        printf "\n%b\n" "${BLD}${CGR}All dependencies are already installed!${CNC}"
-    fi
-
-    sleep 3
-}
-
-install_aur_dependencies() {
-    clear
-    logo "Installing AUR dependencies..."
-    sleep 2
-
-    # AUR Package List
-    aur_apps="xqp xwinwrap-0.9-bin"
-
-    printf "%b\n\n" "${BLD}${CBL}Checking for required AUR packages...${CNC}"
-    sleep 2
-
-    # Detect missing AUR packages
-    missing_aur=""
-    for pkg in $aur_apps; do
-        if ! is_installed "$pkg"; then
-            missing_aur="$missing_aur $pkg"
-            printf "%b\n" " ${BLD}${CYE}$pkg ${CRE}not installed${CNC}"
-        else
-            printf "%b\n" "${BLD}${CGR}$pkg ${CBL}already installed${CNC}"
-        fi
-    done
-
-    # Batch AUR installation if needed
-    if [ -n "$(printf "%s" "$missing_aur" | tr -s ' ')" ]; then
-        count=$(printf "%s" "$missing_aur" | wc -w)
-        printf "\n%b\n\n" "${BLD}${CYE}Installing $count AUR packages, please wait...${CNC}"
-
-        aur_failed=""
-        for pkg in $missing_aur; do
-            printf "%b\n" "${BLD}${CBL}Processing: ${pkg}${CNC}"
-
-            if paru -S --skipreview --noconfirm "$pkg" >> "$ERROR_LOG" 2>&1; then
-                printf "%b\n" "  ${BLD}${CGR}Successfully installed!${CNC}"
-            else
-                log_error "AUR package installation failed: $pkg"
-                aur_failed="$aur_failed $pkg"
-                printf "%b\n" "  ${BLD}${CRE}Installation failed!${CNC}"
-            fi
-            sleep 0.5
-        done
-
-        # Show final summary
-        if [ -n "$(printf "%s" "$aur_failed" | tr -s ' ')" ]; then
-            fail_count=$(printf "%s" "$aur_failed" | wc -w)
-            printf "%b\n" "\n${BLD}${CRE}Failed $fail_count/$count AUR packages:${CNC}"
-            printf "%b\n\n" "${BLD}${CYE}$(printf "%s" "$aur_failed")${CNC}"
-        else
-            printf "\n%b\n\n" "${BLD}${CGR}All AUR packages installed successfully!${CNC}"
-        fi
-    else
-        printf "\n%b\n\n" "${BLD}${CGR}All AUR dependencies are already installed!${CNC}"
-    fi
-
     sleep 3
 }
 
 clone_dotfiles() {
     clear
     logo "Downloading dotfiles"
-    repo_url="https://github.com/gh0stzk/dotfiles"
+    repo_url="https://github.com/p1ll3chan/dotfiles"
     repo_dir="$HOME/dotfiles"
     timestamp=$(date +"%Y%m%d-%H%M%S")
     sleep 3
+
+    # Ensure git is installed
+    printf "%b\n" "${BLD}${CYE}Ensuring git is installed...${CNC}"
+    sudo pacman -S --needed --noconfirm git >/dev/null 2>&1
 
     # Handle existing repository
     if [ -d "$repo_dir" ]; then
         backup_dir="${repo_dir}_$timestamp"
         printf "%b\n" "${BLD}${CYE}Existing repository found - renaming to: ${CBL}${backup_dir}${CNC}"
-
         mv -v "$repo_dir" "$backup_dir"
     fi
 
@@ -839,11 +647,8 @@ welcome
 add_gh0stzk_repo
 add_chaotic_repo
 
-install_dependencies
-install_gh0stzk_dependencies
-install_chaotic_dependencies
-install_aur_dependencies
 clone_dotfiles
+install_packages
 
 backup_existing_config
 install_dotfiles
