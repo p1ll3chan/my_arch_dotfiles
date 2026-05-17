@@ -3,6 +3,8 @@ zhistory
 .zsh_history
 .bash_history
 
+.state/
+
 # Secrets
 .env
 *.env
