@@ -1,9 +1,8 @@
 # Shell history
 zhistory
 .zsh_history
-.bash_history
-
 .state/
+*.log
 
 # Secrets
 .env
