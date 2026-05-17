@@ -1,0 +1,30 @@
+# Shell history
+zhistory
+.zsh_history
+.bash_history
+
+# Secrets
+.env
+*.env
+*.key
+*.pem
+*.secret
+
+# SSH
+.ssh/
+
+# API Keys
+*.api
+tokens/
+
+# Browser/User data
+.mozilla/
+.chromium/
+
+# Cache
+.cache/
+
+# Local state
+local/
+tmp/
+temp/

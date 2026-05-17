@@ -1,0 +1,3 @@
+com.discordapp.Discord
+com.obsproject.Studio
+com.usebottles.bottles

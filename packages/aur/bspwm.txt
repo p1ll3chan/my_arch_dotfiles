@@ -1,0 +1,4 @@
+jgmenu
+clipcat
+libinput-gestures
+rofi-bluetooth-git

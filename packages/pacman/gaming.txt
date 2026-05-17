@@ -1,0 +1,6 @@
+steam
+lutris
+wine
+winetricks
+mangohud
+gamemode
