@@ -15,7 +15,7 @@ is_online() {
 
 ID=$(ip link | awk '/state UP/ {print $2}' | tr -d :)
 
-ICON="images/no-wifi.png"
+ICON="images/wifi.png"
 STATUS="Offline"
 
 if is_online; then

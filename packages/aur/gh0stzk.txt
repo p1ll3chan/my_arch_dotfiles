@@ -1,0 +1,8 @@
+# chaotic-aur repository packages
+i3lock-color
+simple-mtpfs
+fzf-tab-git
+paru-git
+eww-git
+# AUR packages
+xwinwrap-0.9-bin

@@ -18,7 +18,7 @@
 #   - xdo (window operations)
 #   - xprop (window identification)
 #
-# Copyright (C) 2021-2025 gh0stzk <z0mbi3.zk@protonmail.com>
+# Copyright (C) 2021-2026 gh0stzk <z0mbi3.zk@protonmail.com>
 # Licensed under GPL-3.0 license
 # =============================================================
 
@@ -89,6 +89,7 @@ else
 	# Launch the corresponding terminal
 	case $MY_TERM in
         "alacritty") alacritty --class "$SCRATCHPAD_NAME" & ;;
+        "st") st -c "$SCRATCHPAD_NAME" & ;;
         "kitty")     kitty --class="$SCRATCHPAD_NAME" & ;;
     esac
 

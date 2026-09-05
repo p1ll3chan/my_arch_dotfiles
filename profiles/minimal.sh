@@ -18,6 +18,13 @@ profile_minimal() {
     packages/pacman/bspwm.txt
 
   append_unique AUR_MANIFESTS packages/aur/bspwm.txt
+
+  # gh0stzk-specific packages (GTK themes, icon packs, cursor, st terminal)
+  if ((ENABLE_GH0STZK_REPOS)); then
+    append_unique PACMAN_MANIFESTS packages/pacman/gh0stzk.txt
+    append_unique AUR_MANIFESTS packages/aur/gh0stzk.txt
+  fi
+
   append_unique USER_SERVICES ArchUpdates.timer
   append_unique SELECTED_MODULES core
 }

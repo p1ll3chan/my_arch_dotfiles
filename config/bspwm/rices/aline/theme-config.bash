@@ -1,7 +1,7 @@
 #############################
 #		Aline Theme			#
 #############################
-# Copyright (C) 2021-2025 gh0stzk <z0mbi3.zk@protonmail.com>
+# Copyright (C) 2021-2026 gh0stzk <z0mbi3.zk@protonmail.com>
 # https://github.com/gh0stzk/dotfiles
 
 # (Rose Pine Dawn) colorscheme
@@ -48,7 +48,7 @@ SHADOW_C="#000000"		# Shadow color
 P_CORNER_R="6"			# Corner radius (0 = disabled)
 P_BLUR="false"			# Blur true|false
 P_ANIMATIONS="@"		# (@ = enable) (# = disable)
-P_TERM_OPACITY="0.8"	# Terminal transparency. Range: 0.1 - 1.0 (1.0 = disabled)
+P_TERM_OPACITY="1.0"	# Terminal transparency. Range: 0.1 - 1.0 (1.0 = disabled)
 
 # Dunst
 dunst_offset='(20, 60)'
@@ -98,12 +98,13 @@ geany_theme="z0mbi3-RosePineDawn"
 
 # Wallpaper engine
 # Available engines:
-# - Theme	(Set a random wallpaper from rice directory)
-# - CustomDir	(Set a random wallpaper from the directory you specified)
-# - CustomImage	(Sets a specific image as wallpaper)
-# - CustomAnimated (Set an animated wallpaper. "mp4, mkv, gif")
+# - Random  (Set a random wallpaper from Walls rice directory)
+# - CustomDir   (Set a random wallpaper from the directory you specified)
+# - Default (Sets a specific image as wallpaper) *Default
+# - Animated (Set an animated wallpaper. "mp4, mkv, gif")
 # - Slideshow (Change randomly every 15 minutes your wallpaper from Walls rice directory)
-ENGINE="CustomImage"
-CUSTOM_DIR="/path/to/dir"
-CUSTOM_WALL="/home/p1ll3chan/Pictures/wall_3/itspatra-trailer-in-yosemite.png"
-CUSTOM_ANIMATED="$HOME/.config/bspwm/config/assets/animated_wall.mp4"
+ENGINE="Default"
+
+CUSTOM_DIR="/path/to/your/wallpapers/directory"
+DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/aline/walls/wall-01.webp"
+ANIMATED_WALL="$HOME/.config/bspwm/config/assets/animated_wall.mp4"

@@ -103,10 +103,6 @@ alt + l
 alt + k
 	OpenApps --keyboard
 
-# RofiPass applet
-super + alt + x
-    OpenApps --pass
-
 # ----- Environment Apps ----- #
 
 # Scratchpad
@@ -247,25 +243,12 @@ super + alt + {plus,minus}
     ,  bspc node -z top_right -20 20 ; bspc node -z bottom_left 20 -20; \
     }
 
-#----------------------------------------------------------------
-
 # Increase/decrease FLOATING node size (zoom in/out)
-#super + ctrl + {equal,minus}
-#	{ \
-#	  xdotool getactivewindow windowmove --relative -- -50 -25 ; xdo resize -w +100 -h +50; \
-#	, xdotool getactivewindow windowmove --relative -- +50 +25 ; xdo resize -w -100 -h -50; \
-#	}
-
-#-----------------------------------------------------------------
-
-# Grow floating window
-ctrl + Tab + {h,j,k,l}
-	bspc node -z {left -20 0,bottom 0 20,top 0 -20,right 20 0}
-
-# Shrink floating window
-ctrl + Tab + {y,u,i,o}
-	bspc node -z {left 20 0,bottom 0 -20,top 0 20,right -20 0}
-
+super + ctrl + {plus,minus}
+	{ \
+	  xdotool getactivewindow windowmove --relative -- -50 -25 ; xdo resize -w +100 -h +50; \
+	, xdotool getactivewindow windowmove --relative -- +50 +25 ; xdo resize -w -100 -h -50; \
+	}
 
 # Move floating window
 super + shift + {Left,Down,Up,Right}

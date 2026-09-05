@@ -1,7 +1,7 @@
 #############################
 #		Marisol Theme		#
 #############################
-# Copyright (C) 2021-2026 gh0stzk <z0mbi3.zk@protonmail.com>
+# Copyright (C) 2021-2025 gh0stzk <z0mbi3.zk@protonmail.com>
 # https://github.com/gh0stzk/dotfiles
 
 # (Dracula) colorscheme
@@ -29,7 +29,7 @@ accent_color="#2f3240"
 arch_icon="#0f94d2"
 
 # Bspwm options
-BORDER_WIDTH="2"		# Bspwm border
+BORDER_WIDTH="1"		# Bspwm border
 TOP_PADDING="44"
 BOTTOM_PADDING="1"
 LEFT_PADDING="1"
@@ -46,9 +46,9 @@ P_FADE="true"			# Fade true|false
 P_SHADOWS="false"		# Shadows true|false
 SHADOW_C="#000000"		# Shadow color
 P_CORNER_R="0"			# Corner radius (0 = disabled)
-P_BLUR="false"			# Blur true|false
+P_BLUR="true"			# Blur true|false
 P_ANIMATIONS="@"		# (@ = enable) (# = disable)
-P_TERM_OPACITY="1.0"	# Terminal transparency. Range: 0.1 - 1.0 (1.0 = disabled)
+P_TERM_OPACITY="0.88"	# Terminal transparency. Range: 0.1 - 1.0 (1.0 = disabled)
 
 # Dunst
 dunst_offset='(20, 60)'
@@ -98,13 +98,12 @@ geany_theme="z0mbi3-Dracula"
 
 # Wallpaper engine
 # Available engines:
-# - Random  (Set a random wallpaper from Walls rice directory)
-# - CustomDir   (Set a random wallpaper from the directory you specified)
-# - Default (Sets a specific image as wallpaper) *Default
-# - Animated (Set an animated wallpaper. "mp4, mkv, gif")
+# - Theme	(Set a random wallpaper from rice directory)
+# - CustomDir	(Set a random wallpaper from the directory you specified)
+# - CustomImage	(Sets a specific image as wallpaper)
+# - CustomAnimated (Set an animated wallpaper. "mp4, mkv, gif")
 # - Slideshow (Change randomly every 15 minutes your wallpaper from Walls rice directory)
-ENGINE="Default"
-
-CUSTOM_DIR="/path/to/your/wallpapers/directory"
-DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/marisol/walls/wall-08.webp"
-ANIMATED_WALL="$HOME/.config/bspwm/config/assets/animated_wall.mp4"
+ENGINE="CustomAnimated"
+CUSTOM_DIR="/path/to/dir"
+CUSTOM_WALL="/path/to/image"
+CUSTOM_ANIMATED="/home/p1ll3chan/Documents/commands/Congif/dark-galaxy.3840x2160.mp4"

@@ -8,6 +8,7 @@ source "$REPO_ROOT/lib/common.sh"
 source "$REPO_ROOT/lib/manifest.sh"
 source "$REPO_ROOT/lib/profiles.sh"
 source "$REPO_ROOT/lib/packages.sh"
+source "$REPO_ROOT/lib/repos.sh"
 source "$REPO_ROOT/lib/backup.sh"
 source "$REPO_ROOT/lib/stow.sh"
 source "$REPO_ROOT/lib/templates.sh"
@@ -20,6 +21,7 @@ Usage: ./install.sh [options]
 Options:
   --profile <name>       Installation profile: minimal, full, ai-development, gaming
   --module <name>        Append an extra module. Repeatable.
+  --gh0stzk-repos        Enable gh0stzk-dotfiles and chaotic-aur custom pacman repos.
   --flatpak              Enable Flatpak package installation for the selected profile.
   --dry-run              Print actions without mutating the system.
   --skip-backup          Do not back up existing targets before deployment.
@@ -33,6 +35,7 @@ USAGE
 
 PROFILE="minimal"
 RESTORE_REQUEST=""
+ENABLE_GH0STZK_REPOS=${ENABLE_GH0STZK_REPOS:-0}
 declare -a EXTRA_MODULES=()
 
 while (($# > 0)); do
@@ -46,6 +49,9 @@ while (($# > 0)); do
       shift
       EXTRA_MODULES+=("${1:-}")
       [[ -n "${EXTRA_MODULES[-1]}" ]] || die "Missing value for --module"
+      ;;
+    --gh0stzk-repos)
+      ENABLE_GH0STZK_REPOS=1
       ;;
     --flatpak)
       ENABLE_FLATPAK=1
@@ -106,6 +112,7 @@ if ((${#SELECTED_MODULES[@]} > 0)); then
 fi
 
 ensure_base_dependencies
+ensure_repos
 install_selected_packages
 backup_selected_targets
 deploy_selected_stow_packages
