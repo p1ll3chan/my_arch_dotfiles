@@ -71,9 +71,10 @@
 					)
 					(box
 						(button
-							:class {music-player != "spotify" ? "mpd-icon" : "spotify-icon"}
+							:class {music-player == "spotify" ? "spotify-icon" : music-player =~ "^brave" ? "youtube-icon" : "mpd-icon"}
 							:halign "end"
-							{music-player != "spotify" ? "󰎆" : "󰓇"}
+							:tooltip {music-player =~ "^brave" ? "YouTube (hidden Brave player)" : music-player}
+							{music-player == "spotify" ? "󰓇" : music-player =~ "^brave" ? "󰗃" : "󰎆"}
 						)
 					)
 				)

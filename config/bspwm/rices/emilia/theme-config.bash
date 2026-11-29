@@ -106,5 +106,5 @@ geany_theme="z0mbi3-TokyoNight"
 ENGINE="Default"
 
 CUSTOM_DIR="/path/to/your/wallpapers/directory"
-DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/emilia/walls/wall-10.webp"
+DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/emilia/walls/wall-04.webp"
 ANIMATED_WALL="$HOME/.config/bspwm/config/assets/animated_wall.mp4"

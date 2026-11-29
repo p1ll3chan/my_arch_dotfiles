@@ -11,6 +11,23 @@
 # Set the player
 [ -n "$(pgrep spotify)" ] && Control="spotify" || Control="MPD"
 
+# YouTube music from the hidden Brave instance (bin/YTMusic) takes over while it
+# is running, unless MPD is the one actually playing right now.
+ytprofile="$HOME/.local/share/aiassist/brave-music"
+ytpid=$(pgrep -of "^[^ ]*brave[^ ]* .*--user-data-dir=$ytprofile")
+if [ -n "$ytpid" ] && playerctl -l 2>/dev/null | grep -qx "brave.instance$ytpid"; then
+    if ! mpc status 2>/dev/null | grep -q '\[playing\]' || \
+       [ "$(playerctl --player="brave.instance$ytpid" status 2>/dev/null)" = "Playing" ]; then
+        Control="brave.instance$ytpid"
+        # Media keys can't skip on YouTube; YTMusic clicks YouTube's own buttons.
+        case $1 in
+            --next) exec YTMusic next >/dev/null 2>&1 ;;
+            --previous) exec YTMusic prev >/dev/null 2>&1 ;;
+            --stop) exec YTMusic pause >/dev/null 2>&1 ;;
+        esac
+    fi
+fi
+
 # Here the cover image will be saved.
 Cover=/tmp/cover.png
 # if cover not found in metadata use this instead
@@ -127,7 +144,9 @@ case $Control in
 				if [ "$current_song" != "$last_song" ] || [ ! -f "$Cover" ]; then
 					albumart="$(playerctl --player="$Control" metadata mpris:artUrl | sed -e 's/open.spotify.com/i.scdn.co/g')"
 					art_url=$(playerctl --player="$Control" metadata mpris:artUrl)
-                    if [ -n "$art_url" ]; then
+                    if [ "${art_url#file://}" != "$art_url" ] && [ -f "${art_url#file://}" ]; then
+                        cp "${art_url#file://}" "$Cover"   # Brave/Chromium hands over a local file
+                    elif [ -n "$art_url" ]; then
                         albumart=$(echo "$art_url" | sed -e 's/open.spotify.com/i.scdn.co/g')
                         curl -s "$albumart" --output "$Cover"
                     else

@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+# =============================================================
+# YTMusic - play YouTube music in a hidden Brave instance.
+# A separate Brave profile (class "BraveMusic") runs in the
+# background; bspwm hides its window (see ExternalRules), so no
+# browser pops up. Brave Shields blocks YouTube's ads.
+#
+#   YTMusic search <query>          top YouTube results (id, length, channel, title)
+#   YTMusic play <query|url|id>     play the best match (or a URL / video id)
+#   YTMusic radio <query|url|id>    play it as a YouTube Mix (endless similar songs)
+#   YTMusic toggle|pause|resume|next|prev|stop
+#   YTMusic now                     what's playing
+#   YTMusic json                    now-playing state as JSON (for the eww Well-Wisher strip)
+#   YTMusic show | hide             show the hidden Brave window (e.g. to log in) / hide it again
+# =============================================================
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+HOME = os.path.expanduser("~")
+PROFILE = os.path.join(HOME, ".local/share/aiassist/brave-music")
+PORT = 9333
+CDP = f"http://127.0.0.1:{PORT}"
+CLASS = "BraveMusic"
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/130.0 Safari/537.36")
+SKIP = re.compile(r"\b(teaser|reaction|karaoke|8d|slowed|reverb|cover|live|shorts|trailer|making)\b", re.I)
+
+
+# ---------------------------------------------------------------- YouTube search
+def _walk(o, out):
+    if isinstance(o, dict):
+        v = o.get("videoRenderer")
+        if v and "videoId" in v:
+            out.append({
+                "id": v["videoId"],
+                "title": "".join(r.get("text", "") for r in v.get("title", {}).get("runs", [])),
+                "length": v.get("lengthText", {}).get("simpleText", "live"),
+                "channel": (v.get("ownerText", {}).get("runs") or [{}])[0].get("text", ""),
+            })
+        for x in o.values():
+            _walk(x, out)
+    elif isinstance(o, list):
+        for x in o:
+            _walk(x, out)
+
+
+def _oembed_title(vid):
+    try:
+        u = "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=" + vid
+        d = json.load(urllib.request.urlopen(u, timeout=8))
+        return d.get("title", ""), d.get("author_name", "")
+    except (OSError, ValueError):
+        return "", ""
+
+
+def search(query, n=8):
+    url = ("https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+           + "&sp=EgIQAQ%253D%253D")  # filter: videos only
+    html = ""
+    for _ in range(4):  # YouTube sometimes serves an empty/other layout; retry
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en"})
+            html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", "replace")
+            i = html.find("ytInitialData")
+            i = html.find("{", i) if i >= 0 else -1
+            if i >= 0:
+                out = []
+                _walk(json.JSONDecoder().raw_decode(html, i)[0], out)
+                if out:
+                    return out[:n]
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.8)
+    # Fallback: any video ids in the page, titled through oEmbed
+    out = []
+    for vid in dict.fromkeys(re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', html)):
+        title, ch = _oembed_title(vid)
+        if title:
+            out.append({"id": vid, "title": title, "length": "?", "channel": ch})
+        if len(out) >= min(n, 5):
+            break
+    return out
+
+
+def best(query, results):
+    """Prefer the official full song: skip teasers/covers unless the user asked for them."""
+    wanted = set(w.lower() for w in SKIP.findall(query))
+    for r in results:
+        bad = set(w.lower() for w in SKIP.findall(r["title"])) - wanted
+        if not bad and r["length"] not in ("live",):
+            return r
+    return results[0] if results else None
+
+
+def video_id(s):
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})", s)
+    if m:
+        return m.group(1)
+    return s if re.fullmatch(r"[A-Za-z0-9_-]{11}", s) else None
+
+
+# ---------------------------------------------------------------- Brave control
+def cdp(path, method="GET"):
+    req = urllib.request.Request(CDP + path, method=method)
+    with urllib.request.urlopen(req, timeout=5) as r:
+        body = r.read().decode()
+    try:
+        return json.loads(body)
+    except ValueError:
+        return body
+
+
+def running():
+    try:
+        cdp("/json/version")
+        return True
+    except OSError:
+        return False
+
+
+def pages():
+    try:
+        return [t for t in cdp("/json/list") if t.get("type") == "page"]
+    except OSError:
+        return []
+
+
+def launch(url):
+    os.makedirs(PROFILE, exist_ok=True)
+    subprocess.Popen(
+        ["brave", f"--user-data-dir={PROFILE}", f"--class={CLASS}", "--no-first-run",
+         "--no-default-browser-check", f"--remote-debugging-port={PORT}",
+         "--remote-allow-origins=http://127.0.0.1", "--autoplay-policy=no-user-gesture-required",
+         "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
+         "--disable-renderer-backgrounding", "--disable-session-crashed-bubble", url],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    for _ in range(40):
+        time.sleep(0.5)
+        if running() and pages():
+            return True
+    return False
+
+
+def open_url(url):
+    """Play url in the hidden instance, closing whatever it played before."""
+    if not running() and not launch("about:blank"):
+        return False
+    old = pages()
+    cdp("/json/new?" + urllib.parse.quote(url, safe=""), method="PUT")
+    for t in old:
+        try:
+            cdp(f"/json/close/{t['id']}")
+        except OSError:
+            pass
+    hide()
+    return True
+
+
+def player():
+    """MPRIS name of our Brave instance (not the user's normal browser)."""
+    try:
+        names = subprocess.run(["playerctl", "-l"], capture_output=True, text=True).stdout.split()
+        pids = subprocess.run(["pgrep", "-f", f"user-data-dir={PROFILE}"],
+                              capture_output=True, text=True).stdout.split()
+    except OSError:
+        return None
+    for n in names:
+        if n.startswith(("brave.instance", "chromium.instance")) and n.split("instance")[-1] in pids:
+            return n
+    return None
+
+
+def ctl(*args):
+    p = player()
+    if not p:
+        return "Nothing is playing (YouTube player not running)."
+    r = subprocess.run(["playerctl", "-p", p, *args], capture_output=True, text=True)
+    return (r.stdout or r.stderr).strip()
+
+
+def now():
+    out = ctl("metadata", "--format", "{{status}}: {{title}} [{{duration(position)}}/{{duration(mpris:length)}}]")
+    return out or "Nothing is playing."
+
+
+def windows():
+    ids = []
+    for n in subprocess.run(["bspc", "query", "-N", "-n", ".window"], capture_output=True,
+                            text=True).stdout.split():
+        c = subprocess.run(["xprop", "-id", n, "WM_CLASS"], capture_output=True, text=True).stdout
+        if f'"{CLASS}"' in c:
+            ids.append(n)
+    return ids
+
+
+def js(expr):
+    """Evaluate JavaScript in the YouTube tab via the DevTools websocket (stdlib only)."""
+    import base64, socket, struct
+    tabs = [t for t in pages() if "youtube.com" in t.get("url", "")]
+    if not tabs:
+        return None
+    ws = tabs[0]["webSocketDebuggerUrl"]
+    host, path = re.match(r"ws://([^/]+)(/.*)", ws).groups()
+    h, p = host.split(":")
+    sock = socket.create_connection((h, int(p)), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+                  f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                  "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        buf += sock.recv(4096)
+    msg = json.dumps({"id": 1, "method": "Runtime.evaluate",
+                      "params": {"expression": expr, "returnByValue": True, "userGesture": True}}).encode()
+    mask = os.urandom(4)
+    head = bytes([0x81])
+    n = len(msg)
+    head += bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n)
+    sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(msg)))
+    data = buf.split(b"\r\n\r\n", 1)[1]
+    while True:
+        while len(data) < 2:
+            data += sock.recv(65536)
+        ln = data[1] & 0x7F
+        off = 2
+        if ln == 126:
+            while len(data) < 4:
+                data += sock.recv(65536)
+            ln, off = struct.unpack(">H", data[2:4])[0], 4
+        elif ln == 127:
+            while len(data) < 10:
+                data += sock.recv(65536)
+            ln, off = struct.unpack(">Q", data[2:10])[0], 10
+        while len(data) < off + ln:
+            data += sock.recv(65536)
+        frame, data = data[off:off + ln], data[off + ln:]
+        try:
+            res = json.loads(frame)
+        except ValueError:
+            continue
+        if res.get("id") == 1:
+            sock.close()
+            return res.get("result", {}).get("result", {}).get("value")
+
+
+def press(button):
+    """Click a YouTube player button: next / prev."""
+    sel = {"next": ".ytp-next-button", "prev": ".ytp-prev-button"}[button]
+    if button == "prev":  # restart current song if it is past 5s, like most players
+        return js("(() => { const v=document.querySelector('video');"
+                  " if (v && v.currentTime > 5) { v.currentTime = 0; return 'restart'; }"
+                  f" const b=document.querySelector('{sel}'); if (b) {{ b.click(); return 'ok'; }}"
+                  " history.back(); return 'back'; })()")
+    return js(f"(() => {{ const b=document.querySelector('{sel}'); if (b) {{ b.click(); return 'ok'; }} return 'none'; }})()")
+
+
+def hide():
+    for n in windows():
+        subprocess.run(["bspc", "node", n, "-g", "hidden=on"])
+
+
+def show():
+    for n in windows():
+        subprocess.run(["bspc", "node", n, "-g", "hidden=off"])
+        subprocess.run(["bspc", "node", n, "-f"])
+
+
+def wait_playing(prev_title=""):
+    for _ in range(30):
+        time.sleep(0.5)
+        out = ctl("metadata", "--format", "{{status}}|{{title}}")
+        if "|" in out:
+            st, title = out.split("|", 1)
+            if st == "Playing" and title and title != prev_title:
+                return
+    ctl("play")
+
+
+def state_json():
+    """One-line JSON for eww: is our player up, what's playing, where, cover art."""
+    off = {"on": False, "player": "", "status": "Stopped", "title": "", "artist": "",
+           "pos": "0:00", "len": "0:00", "posf": 0, "lenf": 0, "art": ""}
+    p = player()
+    if not p:
+        return off
+    r = subprocess.run(["playerctl", "-p", p, "metadata", "--format",
+                        "{{status}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}\t{{artist}}\t{{title}}"],
+                       capture_output=True, text=True)
+    f = r.stdout.rstrip("\n").split("\t", 5)
+    if len(f) < 6:
+        return dict(off, on=True, player=p)
+    st, pos, ln, art, artist, title = f
+    posf = int(pos or 0) // 1_000_000
+    lenf = int(ln or 0) // 1_000_000
+    # Brave hands the thumbnail over as a temp file that it replaces per song: keep our own copy.
+    cover = os.path.join(HOME, ".cache/aiassist/ytcover.png")
+    marker = cover + ".src"
+    src = art[7:] if art.startswith("file://") else ""
+    if src and os.path.isfile(src):
+        try:
+            last = open(marker).read() if os.path.exists(marker) else ""
+            key = f"{title}|{os.path.getmtime(src)}"
+            if last != key or not os.path.exists(cover):
+                os.makedirs(os.path.dirname(cover), exist_ok=True)
+                with open(src, "rb") as a, open(cover, "wb") as b:
+                    b.write(a.read())
+                open(marker, "w").write(key)
+        except OSError:
+            pass
+    fmt = lambda t: f"{t // 60}:{t % 60:02d}"
+    return {"on": True, "player": p, "status": st or "Stopped", "title": title or "YouTube",
+            "artist": artist, "pos": fmt(posf), "len": fmt(lenf), "posf": posf,
+            "lenf": max(lenf, 1), "art": cover if os.path.exists(cover) else ""}
+
+
+# ---------------------------------------------------------------- main
+def play(arg, radio=False):
+    subprocess.run(["mpc", "pause"], capture_output=True)  # don't play over MPD
+    vid = video_id(arg)
+    title = ""
+    if not vid:
+        res = search(arg)
+        pick = best(arg, res)
+        if not pick:
+            print(f"No YouTube results for: {arg}")
+            return 1
+        vid, title = pick["id"], f"{pick['title']} ({pick['length']}, {pick['channel']})"
+    url = f"https://www.youtube.com/watch?v={vid}"
+    if radio:
+        url += f"&list=RD{vid}"
+    prev = ctl("metadata", "title")
+    if not open_url(url):
+        print("Could not start Brave.")
+        return 1
+    wait_playing(prev)
+    print(("📻 Radio: " if radio else "▶ ") + (title or url))
+    print(now())
+    return 0
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(open(__file__).read().split("# ====")[1])
+        return 0
+    cmd, arg = a[0], " ".join(a[1:]).strip()
+    if cmd == "search":
+        for r in search(arg):
+            print(f"{r['id']}  [{r['length']}]  {r['channel']} — {r['title']}")
+    elif cmd in ("play", "radio"):
+        if not arg:
+            print("Need a query, URL or video id")
+            return 1
+        return play(arg, radio=cmd == "radio")
+    elif cmd == "toggle":
+        ctl("play-pause"); print(now())
+    elif cmd == "pause":
+        ctl("pause"); print(now())
+    elif cmd == "resume":
+        subprocess.run(["mpc", "pause"], capture_output=True); ctl("play"); print(now())
+    elif cmd in ("next", "prev"):
+        if press(cmd) is None:
+            print("Nothing is playing."); return 1
+        time.sleep(2.5); print(now())
+    elif cmd == "stop":
+        subprocess.run(["pkill", "-f", f"user-data-dir={PROFILE}"]); print("Stopped YouTube player.")
+    elif cmd == "now":
+        print(now())
+    elif cmd == "json":
+        print(json.dumps(state_json()))
+    elif cmd == "show":
+        show(); print("Brave music window shown (YTMusic hide to hide it).")
+    elif cmd == "hide":
+        hide(); print("Hidden.")
+    else:
+        print("Unknown command")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,210 @@
+;; =============================================================
+;; AI Assistant chat widget (Mentor / Well-Wisher / Developer)
+;; Backend: ~/.config/bspwm/bin/AIAssist   Toggle: OpenApps --aiassist
+;; =============================================================
+
+;; ---- Vars ----
+(deflisten ai
+  :initial '{"bot":"wellwisher","name":"Well-Wisher","busy":false,"status":"","messages":[],"empty":true,"plan":[],"has_plan":false,"quote":"","quote_busy":false,"presets":["","",""],"tabs":{"mentor":false,"wellwisher":false,"developer":false},"screen":true}'
+  "AIAssist listen")
+
+(defvar ai_input "")
+
+;; Now playing in the hidden Brave YouTube player (bin/YTMusic), shown in the Well-Wisher tab
+(defpoll ytm :interval "1s"
+  :initial '{"on":false,"player":"","status":"Stopped","title":"","artist":"","pos":"0:00","len":"0:00","posf":0,"lenf":1,"art":""}'
+  "YTMusic json")
+
+;; Live voice orb state (~30 updates/s from bin/AIVoice while a voice chat runs)
+(deflisten voice
+  :initial '{"on":false,"mode":"off","lvl":0,"cap":"","heard":"","hs":"","os":""}'
+  "AIAssist voicestream")
+
+;; ---- Widgets ----
+(defwidget ai-tab [id icon label]
+  (eventbox :cursor "pointer"
+    (button
+      :class "ai-tab ${ai.bot == id ? 'active' : ''} ai-${id}"
+      :onclick "AIAssist bot ${id}"
+      (box :space-evenly false :spacing 6 :halign "center"
+        (label :class "ai-tab-icon" :text icon)
+        (label :class "ai-tab-label" :text label)
+        (label :class "ai-tab-dot" :visible {ai.tabs[id]} :text "●")))))
+
+(defwidget ai-header []
+  (box :class "ai-header" :space-evenly false
+    (label :class "ai-logo" :text "󰚩")
+    (label :class "ai-title" :text "3-vikr4-man" :hexpand true :xalign 0)
+    (eventbox :cursor "pointer"
+      (button :class "ai-hbtn ai-eye ${ai.screen ?: true ? 'on' : 'off'}"
+        :tooltip {ai.screen ?: true ? "Screen sharing ON: bots see your active window (click to turn off)"
+                                     : "Screen sharing OFF (click to let bots see your active window)"}
+        :onclick "AIAssist screen"
+        {ai.screen ?: true ? "󰈈" : "󰈉"}))
+    (eventbox :cursor "pointer"
+      (button :class "ai-hbtn" :tooltip "Copy last reply" :onclick "AIAssist copy" "󰆏"))
+    (eventbox :cursor "pointer"
+      (button :class "ai-hbtn" :tooltip "New conversation" :onclick "AIAssist clear" "󰃢"))
+    (eventbox :cursor "pointer"
+      (button :class "ai-hbtn ai-close" :tooltip "Close" :onclick "AIAssist close" "󰅖"))))
+
+(defwidget ai-presets []
+  (box :class "ai-presets" :spacing 6
+    (eventbox :cursor "pointer"
+      (button :class "ai-chip" :onclick "AIAssist preset 0" {ai.presets[0]}))
+    (eventbox :cursor "pointer"
+      (button :class "ai-chip" :onclick "AIAssist preset 1" {ai.presets[1]}))
+    (eventbox :cursor "pointer"
+      (button :class "ai-chip" :onclick "AIAssist preset 2" {ai.presets[2]}))))
+
+;; The heredoc keeps any quotes/symbols in your message safe from the shell.
+(defwidget ai-inputbar []
+  (box :class "ai-inputbar" :space-evenly false
+    (label :class "ai-prompt" :text "❯")
+    (input
+      :class "ai-input"
+      :hexpand true
+      :value ai_input
+      :onaccept "AIAssist send - <<'AIEOF'
+{}
+AIEOF")
+    (eventbox :cursor "pointer"
+      (button
+        :class "ai-send ${ai.busy ? 'busy' : ''}"
+        :tooltip {ai.busy ? "Stop" : "Press Enter to send"}
+        :onclick {ai.busy ? "AIAssist stop" : ""}
+        {ai.busy ? "󰓛" : "󰒊"}))
+    (eventbox :cursor "pointer"
+      (button
+        :class "ai-mic ${voice.on ? 'live' : ''}"
+        :tooltip {voice.on ? "End voice chat" : "Talk with ${ai.name}"}
+        :onclick "AIAssist voice"
+        {voice.on ? "󰍭" : "󰍬"}))))
+
+;; Gemini-style orb: size, glow and gradient angle follow the live audio level
+(defwidget ai-voice []
+  (box :class "ai-voice" :orientation "v" :space-evenly false :vexpand true :spacing 6
+    (label :class "ai-voice-mode ${voice.mode}"
+      :text {voice.mode == "listening" ? "Listening…" : voice.mode == "thinking" ? "Thinking…"
+           : voice.mode == "speaking" ? "${ai.name} is speaking"
+           : voice.mode == "standby" ? "󰝚  Standing by" : "Starting…"})
+    (eventbox :cursor "pointer" :onclick "AIAssist voice-tap" :height 300
+      :tooltip "Tap: finish speaking now / interrupt the reply"
+      (box :halign "center" :valign "center"
+        (box :class "ai-halo" :halign "center" :valign "center"
+          :style {voice.hs}
+          (box :class "ai-orb" :halign "center" :valign "center"
+            :style {voice.os}))))
+    (label :class "ai-voice-heard" :wrap true :justify "center" :visible {voice.heard != ""}
+      :text "“${voice.heard}”")
+    (label :class "ai-voice-cap" :wrap true :justify "center" :text {voice.cap})
+    (label :class "ai-voice-hint" :justify "center"
+      :text {voice.mode == "speaking" ? "Tap the orb to interrupt" : voice.mode == "listening" ? "Speak now · pause to send · tap to finish"
+           : voice.mode == "standby" ? "e.g. “Hey Well-Wisher, next song”" : ""})
+    (eventbox :cursor "pointer" :halign "center"
+      (button :class "ai-voice-end" :onclick "AIAssist voice" "󰅖  End voice chat"))))
+
+(defwidget ai-status []
+  (revealer :reveal {ai.busy} :transition "slidedown" :duration "200ms"
+    (box :class "ai-status" :space-evenly false :spacing 8
+      (label :class "ai-spinner" :text "󰔟")
+      (label :class "ai-status-text" :text {ai.status} :limit-width 58 :xalign 0))))
+
+(defwidget ai-plan []
+  (revealer :reveal {ai.has_plan} :transition "slidedown" :duration "200ms"
+    (box :class "ai-plan" :orientation "v" :space-evenly false :spacing 4
+      (label :class "ai-plan-title" :xalign 0 :text "📋 Proposed file changes (${arraylength(ai.plan)})")
+      (scroll :vscroll true :hscroll false :height 110
+        (box :orientation "v" :space-evenly false
+          (for line in {ai.plan}
+            (label :class "ai-plan-line" :xalign 0 :wrap true :text line))))
+      (box :spacing 8 :halign "end" :space-evenly false
+        (eventbox :cursor "pointer"
+          (button :class "ai-discard" :onclick "AIAssist discard" "Discard"))
+        (eventbox :cursor "pointer"
+          (button :class "ai-apply" :onclick "AIAssist apply" "Apply"))))))
+
+(defwidget ai-welcome []
+  (box :class "ai-welcome" :orientation "v" :space-evenly false :spacing 6 :valign "center" :vexpand true
+    (label :class "ai-welcome-icon ai-${ai.bot}"
+      :text {ai.bot == "mentor" ? "󰑴" : ai.bot == "developer" ? "󰅩" : "󰋑"})
+    (label :class "ai-welcome-title" :text "Hi, I'm ${ai.name}")
+    (label :class "ai-welcome-text" :wrap true :justify "center"
+      :text {ai.bot == "mentor" ? "I study your Downloads & Documents, answer from them with sources, open files, the editor and the web (NotebookLM too)."
+           : ai.bot == "developer" ? "Your senior developer & mentor: build suggestions, fundamentals, code reviews and optimizations for every task."
+           : "I keep track of your pending works, help organize your folders, suggest music and keep you motivated."})))
+
+(defwidget ai-feed []
+  (scroll :class "ai-feed" :vscroll true :hscroll false :vexpand true
+    (box :orientation "v" :space-evenly false :spacing 10
+      (box :visible {ai.empty} :vexpand true (ai-welcome))
+      (for m in {ai.messages}
+        (box :class "ai-row ${m.role}" :orientation "v" :space-evenly false
+          :halign {m.role == "user" ? "end" : "fill"}
+          (label :class "ai-meta" :xalign {m.role == "user" ? 1 : 0}
+            :text {m.role == "user" ? "you · ${m.time}" : m.role == "sys" ? "system · ${m.time}" : "${ai.name} · ${m.time}"})
+          (label :class "ai-bubble ${m.role}" :xalign 0 :wrap true :text {m.text}))))))
+
+(defwidget ai-quote []
+  (box :class "ai-term" :orientation "v" :space-evenly false :visible {ai.bot == "wellwisher"}
+    (box :class "ai-term-bar" :space-evenly false :spacing 6
+      (label :class "ai-term-dot r" :text "●")
+      (label :class "ai-term-dot y" :text "●")
+      (label :class "ai-term-dot g" :text "●")
+      (label :class "ai-term-title" :hexpand true :text "wisdom — zsh")
+      (eventbox :cursor "pointer"
+        (button :class "ai-term-refresh" :tooltip "Another quote" :onclick "AIAssist quote" "󰑐")))
+    (label :class "ai-term-cmd" :xalign 0 :text {ai.quote_busy ? "$ fortune --sacred ▌" : "$ fortune --sacred"})
+    (label :class "ai-term-text" :xalign 0 :wrap true :text {ai.quote})))
+
+(defwidget ai-music []
+  (revealer :reveal {ai.bot == "wellwisher" && ytm.on} :transition "slidedown" :duration "200ms"
+    (box :class "ai-music" :orientation "v" :space-evenly false :spacing 4
+      (box :space-evenly false :spacing 10
+        (box :class "ai-music-art"
+          :style {ytm.art != "" ? "background-image: url('${ytm.art}')" : ""})
+        (box :orientation "v" :space-evenly false :hexpand true :valign "center"
+          (label :class "ai-music-title" :xalign 0 :limit-width 34 :text {ytm.title} :tooltip {ytm.title})
+          (label :class "ai-music-artist" :xalign 0 :limit-width 38 :text {ytm.artist}))
+        (box :class "ai-music-ctl" :space-evenly false :spacing 2 :valign "center"
+          (eventbox :cursor "pointer"
+            (button :class "ai-music-btn" :tooltip "Previous" :onclick "YTMusic prev &" "󰒮"))
+          (eventbox :cursor "pointer"
+            (button :class "ai-music-btn play" :tooltip {ytm.status == "Playing" ? "Pause" : "Play"}
+              :onclick "YTMusic toggle"
+              {ytm.status == "Playing" ? "󰏤" : "󰐊"}))
+          (eventbox :cursor "pointer"
+            (button :class "ai-music-btn" :tooltip "Next" :onclick "YTMusic next &" "󰒭"))
+          (eventbox :cursor "pointer"
+            (button :class "ai-music-btn" :tooltip "Open the music player" :onclick "OpenApps --player" "󰝚"))
+          (eventbox :cursor "pointer"
+            (button :class "ai-music-btn stop" :tooltip "Stop YouTube music" :onclick "YTMusic stop" "󰓛"))))
+      (box :space-evenly false :spacing 8
+        (label :class "ai-music-time" :text {ytm.pos})
+        (eventbox :cursor "pointer" :hexpand true
+          (scale :class "ai-music-bar" :min 0 :max {ytm.lenf} :value {ytm.posf}
+            :onchange "playerctl -p ${ytm.player} position {}"))
+        (label :class "ai-music-time" :text {ytm.len})))))
+
+(defwidget aichat []
+  (box :class "ai-window" :orientation "v" :space-evenly false
+    (ai-header)
+    (box :class "ai-tabs" :spacing 6
+      (ai-tab :id "mentor" :icon "󰑴" :label "Mentor")
+      (ai-tab :id "wellwisher" :icon "󰋑" :label "Well-Wisher")
+      (ai-tab :id "developer" :icon "󰅩" :label "Developer"))
+    (ai-presets)
+    (ai-inputbar)
+    (ai-status)
+    (ai-plan)
+    (ai-music)
+    (box :visible {voice.on} :vexpand true (ai-voice))
+    (box :visible {!voice.on} :vexpand true (ai-feed))
+    (ai-quote)))
+
+;; ---- Window ----
+(defwindow aichat
+  :geometry (geometry :x "-40px" :y "75px" :width "470px" :height "700px" :anchor "top right")
+  :windowtype "normal"
+  :wm-ignore false
+  (aichat))

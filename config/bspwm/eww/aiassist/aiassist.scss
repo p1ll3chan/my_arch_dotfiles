@@ -1,0 +1,151 @@
+// AI Assistant widget — colors come from colors.scss (regenerated for every rice)
+
+.ai-window {
+  background-color: $bg;
+  color: $fg;
+  border: 2px solid $bg-alt;
+  border-radius: 14px;
+  padding: 14px;
+  font-family: "JetBrainsMono Nerd Font", "JetBrainsMono NF", monospace;
+  font-size: 12px;
+}
+
+// ---- header ----
+.ai-header { margin-bottom: 10px; }
+.ai-logo { color: $blue; font-size: 22px; margin-right: 10px; }
+.ai-title { font-weight: bold; font-size: 15px; }
+.ai-hbtn {
+  color: $fg; font-size: 15px; padding: 2px 7px; border-radius: 8px; margin-left: 2px;
+  &:hover { background-color: $bg-alt; color: $blue; }
+}
+.ai-close:hover { color: $red; }
+
+// ---- tabs ----
+.ai-tabs { margin-bottom: 10px; }
+.ai-tab {
+  background-color: $bg-alt; border-radius: 10px; padding: 8px 4px; color: $fg;
+  &:hover { background-color: $black; }
+}
+.ai-tab-icon { font-size: 16px; }
+.ai-tab-label { font-weight: bold; }
+.ai-tab-dot { color: $yellow; font-size: 9px; }
+.ai-tab.active.ai-mentor     { background-color: $blue;    color: $bg; }
+.ai-tab.active.ai-wellwisher { background-color: $magenta; color: $bg; }
+.ai-tab.active.ai-developer  { background-color: $green;   color: $bg; }
+
+// ---- quick actions ----
+.ai-presets { margin-bottom: 10px; }
+.ai-chip {
+  border: 1px solid $black; border-radius: 20px; padding: 4px 6px; font-size: 11px; color: $fg;
+  &:hover { border-color: $cyan; color: $cyan; }
+}
+
+// ---- input ----
+.ai-inputbar {
+  background-color: $bg-alt; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px;
+  border: 1px solid $black;
+}
+.ai-prompt { color: $green; font-weight: bold; margin-right: 8px; }
+.ai-input { color: $fg; caret-color: $blue; }
+.ai-send {
+  color: $blue; font-size: 16px; margin-left: 8px;
+  &.busy { color: $red; }
+}
+
+// ---- status ----
+.ai-status {
+  color: $yellow; font-size: 11px; padding: 4px 6px; margin-bottom: 6px;
+  background-color: $bg-alt; border-radius: 8px;
+}
+
+// ---- plan ----
+.ai-plan {
+  border: 1px solid $yellow; border-radius: 10px; padding: 10px; margin-bottom: 8px;
+}
+.ai-plan-title { color: $yellow; font-weight: bold; }
+.ai-plan-line { font-size: 11px; color: $fg; }
+.ai-apply, .ai-discard { border-radius: 8px; padding: 4px 14px; font-weight: bold; }
+.ai-apply { background-color: $green; color: $bg; &:hover { background-color: $cyan; } }
+.ai-discard { background-color: $bg-alt; color: $red; &:hover { background-color: $black; } }
+
+// ---- messages ----
+.ai-feed { margin-top: 2px; }
+.ai-meta { font-size: 10px; color: $black; margin: 0 4px 2px 4px; }
+.ai-bubble {
+  padding: 9px 12px; border-radius: 12px; background-color: $bg-alt; color: $fg;
+  &.user { background-color: $blue; color: $bg; border-radius: 12px 12px 2px 12px; }
+  &.bot  { border-radius: 12px 12px 12px 2px; }
+  &.sys  { background-color: transparent; border: 1px dashed $black; color: $yellow; font-size: 11px; }
+}
+
+// ---- welcome ----
+.ai-welcome { padding: 30px 20px; }
+.ai-welcome-icon { font-size: 46px; }
+.ai-welcome-icon.ai-mentor { color: $blue; }
+.ai-welcome-icon.ai-wellwisher { color: $magenta; }
+.ai-welcome-icon.ai-developer { color: $green; }
+.ai-welcome-title { font-size: 16px; font-weight: bold; }
+.ai-welcome-text { color: $fg; font-size: 12px; }
+
+// ---- wisdom terminal ----
+.ai-term {
+  margin-top: 10px; background-color: #0b0b0b; border: 1px solid $black; border-radius: 10px;
+}
+.ai-term-bar { background-color: $bg-alt; border-radius: 10px 10px 0 0; padding: 4px 10px; }
+.ai-term-dot { font-size: 9px; &.r { color: $red; } &.y { color: $yellow; } &.g { color: $green; } }
+.ai-term-title { font-size: 10px; color: $fg; }
+.ai-term-refresh { color: $fg; &:hover { color: $green; } }
+.ai-term-cmd { color: $green; font-size: 11px; padding: 6px 12px 0 12px; }
+.ai-term-text { color: $cyan; font-size: 11px; padding: 2px 12px 10px 12px; }
+
+// screen-sharing toggle
+.ai-eye.on  { color: $green; }
+.ai-eye.off { color: $black; }
+
+// ---- voice chat ----
+.ai-mic {
+  color: $fg; font-size: 16px; margin-left: 10px;
+  &:hover { color: $magenta; }
+  &.live { color: $red; }
+}
+.ai-voice { padding: 10px 6px; }
+.ai-voice-mode {
+  font-weight: bold; font-size: 13px; color: $fg;
+  &.listening { color: $cyan; }
+  &.thinking { color: $magenta; }
+  &.standby { color: $green; }
+  &.speaking { color: $blue; }
+}
+.ai-halo { border-radius: 9999px; transition: all 90ms ease-out; }
+.ai-orb  { border-radius: 9999px; transition: all 70ms ease-out; }
+.ai-voice-heard { color: $fg; font-style: italic; font-size: 12px; margin: 0 16px; }
+.ai-voice-cap { color: $blue; font-size: 12px; margin: 0 16px; }
+.ai-voice-hint { color: $black; font-size: 10px; }
+.ai-voice-end {
+  margin-top: 8px; padding: 5px 14px; border-radius: 20px;
+  border: 1px solid $black; color: $red;
+  &:hover { background-color: $bg-alt; }
+}
+
+// ---- Well-Wisher now-playing strip (hidden Brave YouTube player) ----
+.ai-music {
+  background-color: $bg-alt; border-radius: 12px; padding: 8px 10px; margin-bottom: 10px;
+}
+.ai-music-art {
+  min-width: 64px; min-height: 40px; border-radius: 8px;
+  background-color: $black; background-size: cover; background-position: center;
+}
+.ai-music-title { font-weight: bold; color: $fg; }
+.ai-music-artist { font-size: 11px; color: $magenta; }
+.ai-music-btn {
+  color: $fg; font-size: 16px; padding: 2px 5px; border-radius: 8px;
+  &:hover { background-color: $black; color: $blue; }
+  &.play { color: $green; font-size: 18px; }
+  &.stop:hover { color: $red; }
+}
+.ai-music-time { font-size: 10px; color: $fg; }
+.ai-music-bar {
+  trough { background-color: $black; border-radius: 6px; min-height: 4px; }
+  highlight { background-color: $green; border-radius: 6px; }
+  slider { background: none; min-width: 0; min-height: 0; border: none; box-shadow: none; }
+}

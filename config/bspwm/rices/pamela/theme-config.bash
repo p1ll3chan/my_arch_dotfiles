@@ -106,5 +106,5 @@ geany_theme="z0mbi3-LoveLace"
 ENGINE="CustomDir"
 
 CUSTOM_DIR="/home/p1ll3chan/Pictures/wall_3"
-DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/pamela/walls/wall-01.webp"
+DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/pamela/walls/wall-04.webp"
 ANIMATED_WALL="$HOME/.config/bspwm/config/assets/animated_wall.mp4"

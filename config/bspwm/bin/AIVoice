@@ -1,0 +1,551 @@
+#!/home/p1ll3chan/.local/share/aiassist/venv/bin/python
+# =============================================================
+# AIVoice - live voice conversation for 3-vikr4-man (AIAssist).
+# Listens on the mic until you stop talking, transcribes locally
+# with Whisper, asks the active bot, speaks the reply locally with
+# Piper (a different voice per bot), then listens again.
+# Drives the eww orb through a FIFO with ~30 level updates/second.
+#
+# While YouTube music plays (bin/YTMusic) and the bot is Mentor or
+# Well-Wisher, it does NOT keep listening for a reply (that used to
+# pause the music). It stands by, music playing, until you say
+# "Hey Mentor" / "Hey Well-Wisher" (optionally followed by the request).
+# Stand-by listens on a non-Bluetooth mic, because opening a Bluetooth
+# headset's mic switches it to call mode, which pauses the music.
+#
+# Started/stopped by:  AIAssist voice      Tap the orb: AIAssist voice-tap
+# =============================================================
+
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import numpy as np
+
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(HOME, ".cache/aiassist")
+DATA = os.path.join(HOME, ".local/share/aiassist")
+FIFO = os.path.join(CACHE, "voice.fifo")
+CTL = os.path.join(CACHE, "voice.ctl")
+PIDF = os.path.join(CACHE, "voice.pid")
+COLORS = os.path.join(HOME, ".config/bspwm/eww/colors.scss")
+os.environ.setdefault("HF_HOME", os.path.join(DATA, "hf"))
+
+WHISPER_MODEL = "small.en"
+VOICES = {  # per-bot voice (Piper) and speaking speed (lower = faster)
+    "mentor": ("en_GB-alan-medium", 1.0),
+    "wellwisher": ("en_GB-jenny_dioco-medium", 1.05),
+    "developer": ("en_US-ryan-medium", 0.95),
+}
+RATE = 16000            # mic sample rate
+FRAME = 480             # 30 ms
+SILENCE_END = 1.1       # seconds of silence that ends your sentence
+NO_SPEECH_END = 25.0    # end the voice chat after this long with nothing said
+MAX_UTTERANCE = 30.0
+WAKE_BOTS = ("mentor", "wellwisher")
+WAKE_MAX = 6.0          # longest stand-by clip sent to Whisper (wake phrase + request)
+WAKE_FOLLOWUP = 8.0     # after a bare "Hey X": how long to wait for the request
+DUCK = "30%"            # music volume while a bot is speaking
+# "Hey Well-Wisher" / "Hey Mentor", allowing for common Whisper mishearings
+_NAME = (r"(?P<name>(?:well|wel|wall|will)[\s-]*(?:wish|whish|whisp)\w*|wellwisher\w*"
+         r"|ment[oe]r\w*|mentos)")
+WAKE_RE = re.compile(r"(?:\b(?:hey|hi|hay|hello|okay|ok)\b[\s,.!-]*|^[\s,.!-]*)" + _NAME
+                     + r"[\s,.!?-]*(?P<rest>.*)$", re.I | re.S)
+
+# ---------------------------------------------------------------- AIAssist (stdlib backend)
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+_loader = SourceFileLoader("aiassist", os.path.join(HOME, ".config/bspwm/bin/AIAssist"))
+ai = module_from_spec(spec_from_loader("aiassist", _loader))
+_loader.exec_module(ai)
+
+_yl = SourceFileLoader("ytmusic", os.path.join(HOME, ".config/bspwm/bin/YTMusic"))
+ytm = module_from_spec(spec_from_loader("ytmusic", _yl))
+_yl.exec_module(ytm)
+
+
+# ---------------------------------------------------------------- music awareness
+def music_playing():
+    p = ytm.player()
+    if not p:
+        return False
+    r = subprocess.run(["playerctl", "-p", p, "status"], capture_output=True, text=True)
+    return r.stdout.strip() == "Playing"
+
+
+def wake_source():
+    """A mic that won't knock Bluetooth earbuds out of music mode (None = default mic)."""
+    if os.environ.get("AIVOICE_SOURCE"):
+        return os.environ["AIVOICE_SOURCE"]
+    try:
+        default = subprocess.run(["pactl", "get-default-source"], capture_output=True,
+                                 text=True).stdout.strip()
+        if not default.startswith("bluez"):
+            return None
+        for line in subprocess.run(["pactl", "list", "sources", "short"], capture_output=True,
+                                   text=True).stdout.splitlines():
+            f = line.split("\t")
+            if len(f) > 1 and not f[1].endswith(".monitor") and not f[1].startswith("bluez"):
+                return f[1]
+    except OSError:
+        pass
+    return None
+
+
+class Duck:
+    """Turn the YouTube music down while a bot talks, then restore it."""
+    def __init__(self):
+        self.saved = {}
+
+    def __enter__(self):
+        try:
+            pids = set(subprocess.run(["pgrep", "-f", f"user-data-dir={ytm.PROFILE}"],
+                                      capture_output=True, text=True).stdout.split())
+            out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
+                                 capture_output=True, text=True).stdout
+            for si in json.loads(out or "[]"):
+                if str(si.get("properties", {}).get("application.process.id")) in pids:
+                    vol = next(iter(si.get("volume", {}).values()), {}).get("value_percent", "100%")
+                    self.saved[si["index"]] = vol
+                    subprocess.run(["pactl", "set-sink-input-volume", str(si["index"]), DUCK])
+        except (OSError, ValueError):
+            pass
+        return self
+
+    def __exit__(self, *_):
+        for idx, vol in self.saved.items():
+            subprocess.run(["pactl", "set-sink-input-volume", str(idx), vol],
+                           stderr=subprocess.DEVNULL)
+
+
+def current_bot():
+    with ai.state(write=False) as st:
+        return st["bot"]
+
+
+_GREET = {"hey", "hi", "hay", "hay", "he", "hello", "okay", "ok", "a", "yo", "hei", "hej", "eh"}
+_TARGETS = {"wellwisher": 0.72, "mentor": 0.74}
+
+
+def match_wake(text):
+    """('mentor'|'wellwisher', rest-of-request) if text holds a "Hey <bot>" call.
+    Fuzzy, because Whisper writes it many ways: "Well, wisher", "Will Wisher", "Menter"…"""
+    from difflib import SequenceMatcher
+    text = text or ""
+    m = WAKE_RE.search(text)
+    if m:
+        name = m.group("name").lower()
+        return ("mentor" if name.startswith("ment") else "wellwisher"), m.group("rest").strip(" .,!?")
+    words = [(w.group().lower(), w.end()) for w in re.finditer(r"[A-Za-z']+", text)]
+    for i in range(len(words)):
+        # only right after a greeting, or as the very first word(s)
+        if not (i == 0 or words[i - 1][0] in _GREET):
+            continue
+        for n in (2, 1, 3):
+            if i + n > len(words):
+                continue
+            cand = "".join(w for w, _ in words[i:i + n])
+            for bot, need in _TARGETS.items():
+                if SequenceMatcher(None, cand, bot).ratio() >= need:
+                    return bot, text[words[i + n - 1][1]:].strip(" .,!?")
+    return None
+
+
+# ---------------------------------------------------------------- orb stream
+def rgba(hexc, a):
+    """eww inline styles reject GTK's alpha(); use plain rgba()."""
+    h = hexc.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{max(0.0, min(1.0, a)):.2f})"
+
+
+class Orb:
+    def __init__(self):
+        self.fd = None
+        self.mode = "starting"
+        self.lvl = 0.0
+        self.cap = ""
+        self.heard = ""
+        self.angle = 0.0
+        self.colors = self._colors()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _colors():
+        c = {}
+        try:
+            for k, v in re.findall(r"\$(\w[\w-]*):\s*(#[0-9a-fA-F]{6})", open(COLORS).read()):
+                c[k] = v
+        except OSError:
+            pass
+        return [c.get("blue", "#4285f4"), c.get("magenta", "#9b72cb"), c.get("red", "#d96570"),
+                c.get("cyan", "#3ddbd9")]
+
+    def styles(self):
+        """CSS for the halo and the orb at the current level (eww just applies it)."""
+        l = max(0.0, min(1.0, self.lvl))
+        a = int(self.angle) % 360
+        c0, c1, c2, c3 = self.colors
+        mid = c3 if self.mode == "listening" else c1
+        halo = round(150 + l * 120)
+        orb_ = round(92 + l * 64)
+        hs = (f"min-width: {halo}px; min-height: {halo}px; background-image: radial-gradient("
+              f"circle closest-side, {rgba(mid, 0.20 + l * 0.35)} 0%, {rgba(c0, 0.08 + l * 0.2)} 60%, "
+              f"{rgba(c0, 0)} 100%);")
+        os_ = (f"min-width: {orb_}px; min-height: {orb_}px; background-image: linear-gradient("
+               f"{a}deg, {c0}, {mid}, {c2}); box-shadow: 0 0 {round(18 + l * 46)}px "
+               f"{round(2 + l * 10)}px {rgba(mid, 0.55)};")
+        return {"hs": hs, "os": os_}
+
+    def emit(self, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                setattr(self, k, v)
+            line = json.dumps({"on": True, "mode": self.mode, "lvl": round(min(1.0, self.lvl), 3),
+                               "cap": self.cap, "heard": self.heard, **self.styles()},
+                              ensure_ascii=False) + "\n"
+            try:
+                if self.fd is None:
+                    self.fd = os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
+                os.write(self.fd, line.encode())
+            except OSError:
+                if self.fd is not None:
+                    try:
+                        os.close(self.fd)
+                    except OSError:
+                        pass
+                self.fd = None
+
+    def off(self):
+        try:
+            fd = self.fd if self.fd is not None else os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
+            os.write(fd, (json.dumps({"on": False, "mode": "off", "lvl": 0, "cap": "",
+                                      "heard": "", "hs": "", "os": ""}) + "\n").encode())
+        except OSError:
+            pass
+
+
+orb = Orb()
+
+
+def control():
+    """Read and clear a pending tap/stop command from the widget."""
+    try:
+        with open(CTL) as f:
+            cmd = f.read().strip()
+        os.remove(CTL)
+        return cmd
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------- listening
+def rms(buf):
+    a = np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
+    return float(np.sqrt(np.mean(a * a))) if a.size else 0.0
+
+
+def listen(source=None, mode="listening", idle_end=NO_SPEECH_END, max_len=MAX_UTTERANCE, keep=None):
+    """Record one utterance. Returns float32 audio, or None when the session should end.
+    Stand-by extras: idle_end=None never times out; keep() is checked every ~1.5 s and
+    "idle" is returned when it stays False twice in a row; a tap returns "tap"."""
+    source = source or os.environ.get("AIVOICE_SOURCE")
+    dev = [f"--device={source}"] if source else []
+    rec = subprocess.Popen(["parec", "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1",
+                            "--latency-msec=30", *dev], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    frames, speech, floor = [], False, None
+    speech_start = 0.0
+    start = time.time()
+    last_voice = start
+    calib = []
+    next_keep, keep_fail = start + 1.5, 0
+    try:
+        while True:
+            buf = rec.stdout.read(FRAME * 2)
+            if not buf:
+                return None
+            r = rms(buf)
+            now = time.time()
+            if floor is None:  # first 300 ms: measure room noise
+                calib.append(r)
+                if len(calib) >= 10:
+                    floor = max(0.004, float(np.median(calib)))
+                orb.emit(mode=mode, lvl=0.05, angle=orb.angle + 2)
+                continue
+            thresh = max(floor * 3.2, 0.012)
+            lvl = min(1.0, max(0.0, (r - floor) / 0.12))
+            orb.emit(mode=mode, lvl=lvl * (0.5 if mode == "standby" else 1),
+                     angle=orb.angle + 1 + lvl * 6)
+            if r > thresh:
+                if not speech:
+                    speech = True
+                    speech_start = now
+                    frames = frames[-10:]  # keep 300 ms before speech started
+                last_voice = now
+            frames.append(buf)
+            if not speech and len(frames) > 15:
+                frames = frames[-15:]
+            cmd = control()
+            if cmd == "stop":
+                return None
+            if cmd == "tap":
+                if mode == "standby":
+                    return "tap"
+                if speech:
+                    break
+                return None
+            if speech and now - last_voice > SILENCE_END:
+                break
+            if keep and not speech and now >= next_keep:
+                next_keep = now + 1.5
+                keep_fail = 0 if keep() else keep_fail + 1
+                if keep_fail >= 2:
+                    return "idle"
+            if not speech and idle_end is not None and now - start > idle_end:
+                return None
+            if speech and now - speech_start > max_len:
+                break
+    finally:
+        rec.terminate()
+    audio = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
+    return audio
+
+
+# ---------------------------------------------------------------- thinking animation
+class Breathe(threading.Thread):
+    def __init__(self, mode):
+        super().__init__(daemon=True)
+        self.mode, self.stop_ev = mode, threading.Event()
+
+    def run(self):
+        t0 = time.time()
+        while not self.stop_ev.is_set():
+            t = time.time() - t0
+            orb.emit(mode=self.mode, lvl=0.18 + 0.12 * math.sin(t * 3.2), angle=orb.angle + 6)
+            time.sleep(0.035)
+
+    def stop(self):
+        self.stop_ev.set()
+        self.join()
+
+
+# ---------------------------------------------------------------- speaking
+def speakable(text):
+    """Only the spoken part: before ---CHAT---, without markdown/code/urls."""
+    text = text.split("---CHAT---")[0]
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"```aiplan.*", " ", text, flags=re.S)
+    text = re.sub(r"https?://\S+", "the link", text)
+    text = re.sub(r"[`*_#>|]", "", text)
+    text = re.sub(r"^\s*[-•]\s*", "", text, flags=re.M)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:900]
+
+
+_voices = {}
+
+
+def voice_for(bot):
+    from piper import PiperVoice, SynthesisConfig
+    name, speed = VOICES.get(bot, VOICES["mentor"])
+    if name not in _voices:
+        _voices[name] = PiperVoice.load(os.path.join(DATA, "voices", f"{name}.onnx"))
+    return _voices[name], SynthesisConfig(length_scale=speed)
+
+
+def speak(bot, text):
+    """Speak text sentence by sentence; the orb follows the audio loudness. Returns False if tapped.
+    Playing YouTube music is turned down meanwhile."""
+    with Duck():
+        return _speak(bot, text)
+
+
+def _speak(bot, text):
+    voice, cfg = voice_for(bot)
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    sr = voice.config.sample_rate
+    player = subprocess.Popen(["pacat", "--raw", "--format=s16le", "--channels=1", f"--rate={sr}",
+                               "--playback", "--latency-msec=60"], stdin=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+    step = int(sr * 0.033)
+    smooth = 0.0
+    t_next = time.time() + 0.06  # pacat latency
+    interrupted = False
+    try:
+        for s in sentences:
+            pcm = b"".join(c.audio_int16_bytes for c in voice.synthesize(s, syn_config=cfg))
+            orb.emit(cap=s)
+            for i in range(0, len(pcm), step * 2):
+                chunk = pcm[i:i + step * 2]
+                player.stdin.write(chunk)
+                player.stdin.flush()
+                r = rms(chunk)
+                smooth = smooth * 0.45 + min(1.0, r / 0.18) * 0.55
+                orb.emit(mode="speaking", lvl=smooth, angle=orb.angle + 3 + smooth * 12)
+                t_next += len(chunk) / 2 / sr
+                delay = t_next - time.time()
+                if delay > 0:
+                    time.sleep(delay)
+                cmd = control()
+                if cmd in ("tap", "stop"):
+                    interrupted = cmd
+                    raise StopIteration
+            t_next = max(t_next, time.time())
+    except (StopIteration, BrokenPipeError):
+        pass
+    finally:
+        try:
+            if interrupted:
+                player.kill()
+            else:
+                player.stdin.close()
+                player.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            player.kill()
+    return interrupted
+
+
+# ---------------------------------------------------------------- conversation
+def ask(bot, text):
+    with ai.state() as st:
+        b = st["bots"][bot]
+        ai.add_msg(st, bot, "user", "🎙 " + text)
+        b["busy"], b["status"] = True, "Thinking…"
+        b["pid"] = os.getpid()
+    ai.cmd_run(bot, text, voice=True)
+    with ai.state(write=False) as st:
+        msgs = st["bots"][bot]["messages"]
+    for m in reversed(msgs):
+        if m["role"] in ("bot", "sys"):
+            return m["text"] if m["role"] == "bot" else "Sorry, something went wrong. " + m["text"]
+    return "Sorry, I didn't get a reply."
+
+
+def main():
+    os.makedirs(CACHE, exist_ok=True)
+    with open(PIDF, "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        os.remove(CTL)
+    except OSError:
+        pass
+    signal.signal(signal.SIGTERM, lambda *_: (orb.off(), os._exit(0)))
+
+    # load Whisper in the background while the first listen starts
+    model = {}
+
+    def load():
+        from faster_whisper import WhisperModel
+        model["m"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
+                                  cpu_threads=max(2, (os.cpu_count() or 4) - 2))
+
+    loader = threading.Thread(target=load, daemon=True)
+    loader.start()
+
+    def transcribe(audio, prompt=None):
+        loader.join()
+        peak = float(np.abs(audio).max()) if audio.size else 0.0
+        if 0.0005 < peak < 0.5:  # quiet mic (the laptop mic is at 25%): bring it up for Whisper
+            audio = (audio * min(0.7 / peak, 30.0)).astype(np.float32)
+        segs, _ = model["m"].transcribe(audio, beam_size=1, language="en", vad_filter=True,
+                                        condition_on_previous_text=False, initial_prompt=prompt)
+        return " ".join(sg.text.strip() for sg in segs).strip()
+
+    def junk(text):
+        return not text or re.fullmatch(r"[\W_]*(thank you|you|bye)?[\W_]*", text, re.I)
+
+    def standby(src):
+        """Music is playing: wait for "Hey Mentor" / "Hey Well-Wisher" without touching it.
+        Returns (bot, request) on a wake, "idle" when the music stopped, None to end the chat."""
+        orb.emit(heard="")
+        while True:
+            orb.emit(mode="standby",
+                     cap="Music keeps playing. Say “Hey Well-Wisher” or “Hey Mentor”, or tap the orb.")
+            r = listen(src, mode="standby", idle_end=None, max_len=WAKE_MAX, keep=music_playing)
+            if r is None:
+                return None
+            if isinstance(r, str):
+                if r == "idle":
+                    return "idle"
+                bot = current_bot()  # tap = wake the bot that's open
+                return (bot if bot in WAKE_BOTS else "wellwisher"), ""
+            if r.size < RATE * 0.3:
+                continue
+            heard = transcribe(r, prompt="Hey Well-Wisher. Hey Mentor.")
+            hit = match_wake(heard)
+            print(f"[standby] heard {heard!r} -> {hit}", file=sys.stderr, flush=True)
+            if hit:
+                return hit
+            if heard:
+                orb.emit(heard=heard)  # so you can see what it understood
+
+    misses = 0
+    try:
+        while True:
+            bot = current_bot()
+            if bot in WAKE_BOTS and music_playing():
+                src = wake_source()
+                res = standby(src)
+                if res is None:
+                    break
+                if res == "idle":
+                    continue  # music stopped: back to a normal back-and-forth
+                bot, text = res
+                if current_bot() != bot:
+                    ai.cmd_bot(bot)  # "Hey Mentor" switches the chat to Mentor
+                if not text:
+                    orb.emit(heard="", cap="")
+                    if speak(bot, "Yes?") == "stop":
+                        break
+                    audio = listen(src, idle_end=WAKE_FOLLOWUP)
+                    if audio is None or isinstance(audio, str) or audio.size < RATE * 0.3:
+                        continue  # said nothing: stand by again
+                    br = Breathe("thinking")
+                    br.start()
+                    orb.emit(cap="Transcribing…")
+                    text = transcribe(audio)
+                    br.stop()
+                    if junk(text):
+                        continue
+            else:
+                orb.emit(mode="listening", lvl=0.05, cap="", heard="")
+                audio = listen()
+                if audio is None or audio.size < RATE * 0.3:
+                    break
+                br = Breathe("thinking")
+                br.start()
+                orb.emit(cap="Transcribing…")
+                text = transcribe(audio)
+                br.stop()
+                if junk(text):
+                    misses += 1
+                    if misses >= 2:
+                        break
+                    continue
+                misses = 0
+            br = Breathe("thinking")
+            br.start()
+            orb.emit(heard=text, cap="Thinking…")
+            reply = ask(bot, text)
+            br.stop()
+            said = speakable(reply)
+            if said:
+                if speak(bot, said) == "stop":
+                    break
+            orb.emit(cap="")
+    finally:
+        orb.off()
+        try:
+            os.remove(PIDF)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,839 @@
+#!/usr/bin/env python3
+# =============================================================
+# AIAssist - backend for the AI assistant eww widget.
+# Three persona bots (Mentor, Well-Wisher, Developer) powered by
+# the Claude Code CLI (`claude -p`), each with its own tool scope.
+#
+#   AIAssist toggle            open/close the chat window
+#   AIAssist bot <name>        switch bot (mentor|wellwisher|developer)
+#   AIAssist send <text...>    send a message to the active bot
+#   AIAssist preset <n>        send quick-action n of the active bot
+#   AIAssist stop | clear      stop the running reply | new conversation
+#   AIAssist apply | discard   apply / discard the proposed file plan
+#   AIAssist quote             refresh the Well-Wisher wisdom quote
+#   AIAssist copy              copy the last reply to the clipboard
+#   AIAssist listen            JSON state stream for eww (deflisten)
+# =============================================================
+
+import fcntl
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from datetime import datetime
+
+HOME = os.path.expanduser("~")
+BSPDIR = os.path.join(HOME, ".config/bspwm")
+CONF = os.path.join(BSPDIR, "config/aiassist")
+EWW_DIR = os.path.join(BSPDIR, "eww")
+CACHE = os.path.join(HOME, ".cache/aiassist")
+DATA = os.path.join(HOME, ".local/share/aiassist")
+STATE = os.path.join(CACHE, "state.json")
+LOCK = os.path.join(CACHE, "state.lock")
+TASKS = os.path.join(DATA, "tasks.md")
+ACTLOG = os.path.join(DATA, "actions.log")
+SHOTS = os.path.join(CACHE, "shots")
+WINDOW = "aichat"
+
+# ---- Provider & models: edit config/aiassist/provider.env (not here) ----
+PROVIDER_FILE = os.path.join(CONF, "provider.env")
+MODEL_DEFAULTS = {"mentor": "sonnet", "wellwisher": "sonnet", "developer": "opus", "quote": "haiku"}
+MAX_SECONDS = 900          # hard limit for one reply
+KEEP_MESSAGES = 60         # history kept per bot (display only, the session keeps the rest)
+
+D = lambda *p: os.path.join(HOME, *p)
+
+# Folders every bot may create/edit files in: config/aiassist/writable.txt (shared with bin/AIShell)
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+_sl = SourceFileLoader("aishell", os.path.join(BSPDIR, "bin/AIShell"))
+aishell = module_from_spec(spec_from_loader("aishell", _sl))
+sys.dont_write_bytecode = True
+_sl.exec_module(aishell)
+
+
+def write_rules():
+    """Claude permission rules: terminal commands through AIShell, Edit/Write in the writable folders."""
+    rules = ["Bash(AIShell:*)"]
+    for d in aishell.writable_dirs():
+        rules += [f"Edit(/{d}/**)", f"Write(/{d}/**)"]
+    return rules
+
+
+BOTS = {
+    "mentor": {
+        "name": "Mentor",
+        "tools": "Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch",
+        "allow": ["WebSearch", "WebFetch", "Bash(AIAct:*)", "Bash(pdftotext:*)"],
+        "dirs": [D("Downloads"), D("Documents"), SHOTS],
+        "roots": [D("Downloads"), D("Documents")],
+        "presets": [
+            "What did I download recently? Summarize the most important files.",
+            "Search my Documents and explain the key ideas of the most recent study material.",
+            "Open NotebookLM and tell me which of my files to upload for deep study.",
+        ],
+    },
+    "wellwisher": {
+        "name": "Well-Wisher",
+        "tools": "Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch",
+        "allow": ["Bash(AIAct:*)", "Bash(mpc:*)", "Bash(YTMusic:*)", "WebSearch", "WebFetch",
+                  f"Edit(/{TASKS})", f"Write(/{TASKS})"],
+        "dirs": [D("Downloads"), D("Documents"), D("Music"), D("Videos"), D("Pictures"), DATA, SHOTS],
+        "roots": [D("Downloads"), D("Documents"), D("Music"), D("Videos"), D("Pictures")],
+        "presets": [
+            "What are my pending works today? Check my task list and folders.",
+            "Look at my Downloads and propose a plan to organize it.",
+            "Suggest a song for my current mood (my library or YouTube) and play it.",
+        ],
+    },
+    "developer": {
+        "name": "Developer",
+        "tools": "Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch",
+        "allow": ["WebSearch", "WebFetch", "Bash(AIAct:*)"],
+        "dirs": [HOME, SHOTS],
+        "roots": [],
+        "presets": [
+            "Take a screenshot, look at the code or error on my screen and review it.",
+            "Teach me one fundamental concept every developer should master, with a small exercise.",
+            "Suggest a project idea for my level, with a build plan and the fundamentals it covers.",
+        ],
+    },
+}
+
+PRESET_LABELS = {
+    "mentor": ["Recent downloads", "Study my docs", "NotebookLM"],
+    "wellwisher": ["Pending works", "Organize", "Suggest music"],
+    "developer": ["Review screen", "Fundamentals", "Project idea"],
+}
+
+QUOTE_SOURCES = ["the Bhagavad Gita", "the Bible", "the Bhagavad Gita", "the Bible", "the Quran",
+                 "the Dhammapada", "the Tao Te Ching", "the Upanishads", "the Thirukkural",
+                 "the Guru Granth Sahib", "the Book of Proverbs", "the Psalms"]
+
+
+# --------------------------------------------------------------------------- state
+def now():
+    return datetime.now().strftime("%H:%M")
+
+
+def default_state():
+    return {
+        "bot": "wellwisher",
+        "quote": random_quote(),
+        "quote_busy": False,
+        "screen": True,
+        "last_sel": "",
+        "bots": {b: {"session": None, "messages": [], "busy": False, "status": "",
+                     "pid": None, "plan": None, "note": ""} for b in BOTS},
+    }
+
+
+@contextmanager
+def state(write=True):
+    os.makedirs(CACHE, exist_ok=True)
+    with open(LOCK, "a+") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            with open(STATE) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = default_state()
+        for b in BOTS:  # forward compatible
+            st["bots"].setdefault(b, default_state()["bots"][b])
+        yield st
+        if write:
+            tmp = STATE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(st, f)
+            os.replace(tmp, STATE)
+        fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def add_msg(st, bot, role, text):
+    msgs = st["bots"][bot]["messages"]
+    msgs.append({"role": role, "text": text, "time": now()})
+    del msgs[:-KEEP_MESSAGES]
+
+
+def eww(*args):
+    try:
+        return subprocess.run(["eww", "-c", EWW_DIR, *args], capture_output=True,
+                              text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def spawn(*args):
+    """Run this script detached (worker processes)."""
+    return subprocess.Popen([sys.executable, os.path.abspath(__file__), *args],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True).pid
+
+
+def alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def random_quote():
+    try:
+        with open(os.path.join(CONF, "quotes.txt")) as f:
+            lines = [l.strip() for l in f if l.strip()]
+        return random.choice(lines)
+    except OSError:
+        return "Arise, awake, and stop not till the goal is reached. — Katha Upanishad"
+
+
+def provider():
+    """Read provider.env -> (env vars for the claude CLI, model per bot)."""
+    env, models = {}, dict(MODEL_DEFAULTS)
+    try:
+        with open(PROVIDER_FILE) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = (x.strip() for x in line.split("=", 1))
+                v = v.strip('"').strip("'")
+                if k.startswith("MODEL_"):
+                    if v:
+                        models[k[6:].lower()] = v
+                else:
+                    env[k] = v
+    except OSError:
+        pass
+    return env, models
+
+
+def claude_env():
+    env = dict(os.environ)
+    env["PATH"] = os.path.join(BSPDIR, "bin") + ":" + D(".local/bin") + ":" + env.get("PATH", "")
+    penv, _ = provider()
+    for k, v in penv.items():
+        if v:
+            env[k] = v
+        else:
+            env.pop(k, None)  # e.g. "ANTHROPIC_API_KEY=" clears an inherited key
+    return env
+
+
+def claude_bin():
+    return shutil.which("claude") or D(".local/bin/claude")
+
+
+def short(p):
+    return p.replace(HOME, "~", 1) if p.startswith(HOME) else p
+
+
+# --------------------------------------------------------------------------- display
+def clean(text):
+    """Make markdown readable in a plain GTK label."""
+    text = re.sub(r"```aiplan.*?```", "📋 I proposed a file plan — review it below.", text, flags=re.S)
+    text = text.replace("---CHAT---", "┈┈ details ┈┈")
+    out = []
+    for line in text.splitlines():
+        s = line
+        if s.strip().startswith("```"):
+            out.append("┈┈┈┈┈┈┈┈┈┈┈┈")
+            continue
+        s = re.sub(r"^\s{0,3}#{1,6}\s*", "▍", s)
+        s = re.sub(r"^(\s*)[-*]\s+\[ \]\s+", r"\1☐ ", s)
+        s = re.sub(r"^(\s*)[-*]\s+\[x\]\s+", r"\1☑ ", s, flags=re.I)
+        s = re.sub(r"^(\s*)[-*]\s+", r"\1• ", s)
+        s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
+        s = re.sub(r"__(.+?)__", r"\1", s)
+        s = re.sub(r"`([^`]+)`", r"\1", s)
+        out.append(s)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def plan_lines(plan):
+    lines = []
+    for op in plan or []:
+        k = op.get("op")
+        if k == "mkdir":
+            lines.append(f"＋ {short(op['path'])}")
+        elif k in ("move", "rename"):
+            lines.append(f"{'→' if k == 'move' else '✎'} {short(op['src'])}  ⟶  {short(op['dst'])}")
+        elif k == "trash":
+            lines.append(f"🗑 {short(op['path'])}")
+    return lines
+
+
+def view(st):
+    bot = st["bot"]
+    b = st["bots"][bot]
+    msgs = [{"role": m["role"], "text": clean(m["text"]) if m["role"] == "bot" else m["text"],
+             "time": m["time"]} for m in b["messages"]][::-1]  # newest first
+    return {
+        "bot": bot,
+        "name": BOTS[bot]["name"],
+        "busy": b["busy"],
+        "status": b["status"],
+        "messages": msgs,
+        "empty": not msgs,
+        "plan": plan_lines(b["plan"]),
+        "has_plan": bool(b["plan"]),
+        "quote": st.get("quote", ""),
+        "quote_busy": st.get("quote_busy", False),
+        "presets": PRESET_LABELS[bot],
+        "tabs": {k: st["bots"][k]["busy"] for k in BOTS},
+        "screen": st.get("screen", True),
+    }
+
+
+def cmd_listen():
+    last_m, last_out = None, None
+    while True:
+        try:
+            m = os.stat(STATE).st_mtime_ns
+        except OSError:
+            m = 0
+        if m != last_m:
+            last_m = m
+            with state(write=False) as st:
+                out = json.dumps(view(st), ensure_ascii=False)
+            if out != last_out:
+                print(out, flush=True)
+                last_out = out
+        time.sleep(0.25)
+
+
+# --------------------------------------------------------------------------- window
+def window_open():
+    return f"{WINDOW}:" in eww("active-windows")
+
+
+def cmd_toggle():
+    if window_open():
+        if voice_pid():
+            cmd_voice()
+        eww("close", WINDOW)
+        return
+    with state() as st:  # recover from crashed workers
+        for b in st["bots"].values():
+            if b["busy"] and not alive(b["pid"]):
+                b["busy"], b["status"], b["pid"] = False, "", None
+        bot = st["bot"]
+    eww("open", WINDOW)
+    if bot == "wellwisher":
+        cmd_quote()
+
+
+def cmd_bot(name):
+    if name not in BOTS:
+        return
+    with state() as st:
+        st["bot"] = name
+    if name == "wellwisher":
+        cmd_quote()
+
+
+# --------------------------------------------------------------------------- chat
+def cmd_send(text):
+    text = text.strip()
+    eww("update", "ai_input= ")  # value must change for eww to reset the field
+    eww("update", "ai_input=")
+    if not text:
+        return
+    with state() as st:
+        bot = st["bot"]
+        b = st["bots"][bot]
+        if b["busy"] and alive(b["pid"]):
+            add_msg(st, bot, "sys", "Still working on the last message — press ■ to stop it.")
+            return
+        add_msg(st, bot, "user", text)
+        b["busy"], b["status"] = True, "Thinking…"
+    pid = spawn("_run", bot, text)
+    with state() as st:
+        st["bots"][bot]["pid"] = pid
+
+
+def cmd_preset(n):
+    with state(write=False) as st:
+        bot = st["bot"]
+    try:
+        cmd_send(BOTS[bot]["presets"][int(n)])
+    except (ValueError, IndexError):
+        pass
+
+
+# --------------------------------------------------------------------------- screen context
+IGNORE_CLASSES = ("Eww", "BraveMusic", "Polybar", "Dunst", "jgmenu", "Rofi")
+
+
+def sh(*cmd, timeout=3):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def win_info(wid):
+    cls = sh("xprop", "-id", wid, "WM_CLASS")
+    if "=" not in cls:
+        return None
+    cls = cls.split("=", 1)[1].replace('"', "").split(",")[-1].strip()
+    return {"id": wid, "class": cls, "title": sh("xdotool", "getwindowname", str(int(wid, 16)))}
+
+
+def target_window():
+    """The window the user was using before typing in the chat (newest in bspwm focus history)."""
+    try:
+        hist = json.loads(sh("bspc", "wm", "-d", timeout=5) or "{}").get("focusHistory", [])
+    except ValueError:
+        hist = []
+    alive_ids = set(sh("bspc", "query", "-N", "-n", ".window.!hidden").split())
+    seen = set()
+    for h in reversed(hist):
+        n = h.get("nodeId")
+        if not n:
+            continue
+        wid = f"0x{n:08X}"
+        if wid in seen or wid not in alive_ids:
+            continue
+        seen.add(wid)
+        info = win_info(wid)
+        if info and info["class"] not in IGNORE_CLASSES:
+            return info
+    return None
+
+
+def capture_context():
+    """Describe + screenshot the user's current window, and pick up newly selected text."""
+    win = target_window()
+    lines = ["[Screen context, captured automatically when the user sent this message]"]
+    if win:
+        lines.append(f'- Active window: {win["class"]} — "{win["title"]}"')
+        os.makedirs(SHOTS, exist_ok=True)
+        shot = os.path.join(SHOTS, f"window-{datetime.now():%H%M%S}.png")
+        # import reads the window's own pixels (not covered by the chat window); maim as fallback
+        if not (sh("import", "-silent", "-window", win["id"], shot, timeout=6) == "" and os.path.exists(shot)):
+            sh("maim", "-u", "-i", win["id"], shot, timeout=6)
+        if os.path.exists(shot):
+            lines.append(f"- Screenshot of that window: {shot}")
+    others = []
+    for wid in sh("bspc", "query", "-N", "-n", ".window.local.!hidden").split():
+        i = win_info(wid)
+        if i and i["class"] not in IGNORE_CLASSES and (not win or wid != win["id"]):
+            others.append(f'{i["class"]} — "{i["title"]}"')
+    if others:
+        lines.append("- Other windows on this desktop: " + "; ".join(others[:6]))
+    sel = sh("xclip", "-o", "-selection", "primary", timeout=2)[:4000]
+    with state() as st:
+        new_sel = sel and sel != st.get("last_sel")
+        st["last_sel"] = sel
+    if new_sel:
+        lines.append("- Text the user just highlighted:\n<<<\n" + sel + "\n>>>")
+    # keep the screenshot folder small
+    shots = sorted((os.path.join(SHOTS, f) for f in os.listdir(SHOTS)), key=os.path.getmtime)
+    for old in shots[:-40]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return "\n".join(lines)
+
+
+VOICE_PID = os.path.join(CACHE, "voice.pid")
+VOICE_CTL = os.path.join(CACHE, "voice.ctl")
+VOICE_FIFO = os.path.join(CACHE, "voice.fifo")
+VOICE_OFF = '{"on":false,"mode":"off","lvl":0,"cap":"","heard":"","hs":"","os":""}'
+
+
+def voice_pid():
+    try:
+        pid = int(open(VOICE_PID).read().strip())
+        return pid if alive(pid) else None
+    except (OSError, ValueError):
+        return None
+
+
+def cmd_voice():
+    """Start / stop the live voice conversation."""
+    pid = voice_pid()
+    if pid:
+        with open(VOICE_CTL, "w") as f:
+            f.write("stop")
+        time.sleep(0.6)
+        if alive(pid):
+            os.kill(pid, signal.SIGTERM)
+        return
+    if not window_open():
+        eww("open", WINDOW)
+    subprocess.Popen([os.path.join(BSPDIR, "bin/AIVoice")], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=open(os.path.join(CACHE, "voice.log"), "w"),
+                     start_new_session=True)
+
+
+def cmd_voice_tap():
+    """Tap on the orb: finish my sentence now / interrupt the bot and listen."""
+    if voice_pid():
+        with open(VOICE_CTL, "w") as f:
+            f.write("tap")
+
+
+def cmd_voicestream():
+    """Feeds the eww orb (deflisten): relays AIVoice's FIFO, one JSON line per frame."""
+    os.makedirs(CACHE, exist_ok=True)
+    if not os.path.exists(VOICE_FIFO):
+        os.mkfifo(VOICE_FIFO)
+    print(VOICE_OFF, flush=True)
+    while True:
+        with open(VOICE_FIFO) as f:  # blocks until AIVoice opens it
+            for line in f:
+                print(line.strip(), flush=True)
+        if not voice_pid():
+            print(VOICE_OFF, flush=True)
+
+
+def cmd_screen():
+    with state() as st:
+        st["screen"] = not st.get("screen", True)
+
+
+def system_prompt(bot):
+    with open(os.path.join(CONF, f"{bot}.md")) as f:
+        persona = f.read()
+    ctx = (f"\n\n## Context\n- Today: {datetime.now():%A, %d %B %Y, %H:%M}\n- Home: {HOME}\n"
+           f"- User's desktop: bspwm on Manjaro, browser firefox (YouTube music plays in a hidden Brave via YTMusic), editor geany, file manager thunar, music MPD/ncmpcpp.\n"
+           f"- Folders you may read: {', '.join(short(d) for d in dict.fromkeys(BOTS[bot]['dirs'] + aishell.writable_dirs()))}\n"
+           "- Reply in plain text suited for a small chat bubble.\n\n"
+           "## Seeing the user's screen\n"
+           "Messages may start with a [Screen context] block: the window the user is working in (app + title), "
+           "a screenshot path of that window, other open windows, and text they just highlighted. The user will "
+           "often ask doubts about what they are looking at (\"explain this\", \"what's wrong here\", \"summarize "
+           "this page\", \"is this right?\"). Whenever the question could relate to the screen, Read the "
+           "screenshot first and answer about what is actually shown; quote the relevant part. Highlighted text "
+           "is the most precise pointer to what they mean. If the question is clearly unrelated, ignore the "
+           "context. Use `AIAct screenshot` for the full screen if you need more than that window.")
+    with open(os.path.join(CONF, "files.md")) as f:
+        files = f.read().replace("{FOLDERS}", ", ".join(short(d) for d in aishell.writable_dirs()))
+    return persona + ctx + "\n\n" + files
+
+
+def describe_tool(name, inp):
+    arg = (inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("command")
+           or inp.get("query") or inp.get("url") or "")
+    arg = short(str(arg)).replace("\n", " ")
+    icons = {"Read": "📖", "Glob": "🔎", "Grep": "🔎", "Bash": "⚙", "WebSearch": "🌐",
+             "WebFetch": "🌐", "Edit": "✎", "Write": "✎"}
+    return f"{icons.get(name, '•')} {name} {arg[:70]}"
+
+
+def extract_plan(text, bot):
+    m = re.search(r"```aiplan\s*(.*?)```", text, flags=re.S)
+    if not m or not BOTS[bot]["roots"]:
+        return None
+    try:
+        plan = json.loads(m.group(1))
+        return plan if isinstance(plan, list) and plan else None
+    except ValueError:
+        return None
+
+
+def cmd_run(bot, text, voice=False):
+    cfg = BOTS[bot]
+    workdir = os.path.join(DATA, bot)
+    for d in (workdir, SHOTS):
+        os.makedirs(d, exist_ok=True)
+    if bot == "wellwisher" and not os.path.exists(TASKS):
+        with open(TASKS, "w") as f:
+            f.write("# Pending works\n\n")
+
+    with state() as st:
+        b = st["bots"][bot]
+        session, note = b["session"], b["note"]
+        b["note"] = ""
+    with state(write=False) as st:
+        want_screen = st.get("screen", True)
+    ctx = ""
+    if want_screen:
+        with state() as st:
+            st["bots"][bot]["status"] = "👁 Looking at your screen…"
+        ctx = capture_context()
+    vnote = ""
+    if voice:
+        vnote = ("[VOICE CONVERSATION: the user is speaking to you and will HEAR your reply read aloud. "
+                 "Reply like a person talking: 1–4 short, natural spoken sentences, no markdown, lists, "
+                 "code, emoji or URLs. If code, steps or links are useful, still say the short spoken "
+                 "answer first, then write a line '---CHAT---' and put the details after it (shown in "
+                 "the chat, not spoken). The text was transcribed by speech recognition, so allow for "
+                 "small mishearings. While YouTube music is playing, the voice chat doesn't keep listening (so the music "
+                 "isn't interrupted): the user wakes Mentor or Well-Wisher again by saying \"Hey Mentor\" / "
+                 "\"Hey Well-Wisher\", so after starting music suggest that, e.g. 'say Hey Well-Wisher, next'.]")
+    prompt = "\n\n".join(x for x in (note, ctx, vnote, "User: " + text if (ctx or vnote) else text) if x)
+
+    args = [claude_bin(), "-p", prompt, "--output-format", "stream-json", "--verbose",
+            "--model", provider()[1][bot], "--system-prompt", system_prompt(bot),
+            "--tools", cfg["tools"], "--allowedTools", *cfg["allow"], *write_rules(),
+            "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
+            "--add-dir", *dict.fromkeys(cfg["dirs"] + aishell.writable_dirs())]
+    if session:
+        args += ["--resume", session]
+
+    env = claude_env()
+
+    result, new_session, err, denied = None, session, None, []
+    try:
+        proc = subprocess.Popen(args, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        start = time.time()
+        for line in proc.stdout:
+            if time.time() - start > MAX_SECONDS:
+                proc.kill()
+                err = "Timed out."
+                break
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            new_session = ev.get("session_id") or new_session
+            if ev.get("type") == "assistant":
+                for c in ev.get("message", {}).get("content", []):
+                    if c.get("type") == "tool_use":
+                        with state() as st:
+                            st["bots"][bot]["status"] = describe_tool(c.get("name", ""), c.get("input") or {})
+                    elif c.get("type") == "text" and c.get("text", "").strip():
+                        with state() as st:
+                            st["bots"][bot]["status"] = "✍ Writing…"
+            elif ev.get("type") == "result":
+                result = ev.get("result") or ""
+                if ev.get("is_error"):
+                    err = result or ev.get("subtype", "error")
+                denied = [d.get("tool_name", "?") for d in ev.get("permission_denials") or []]
+        proc.wait()
+        if result is None and err is None:
+            err = (proc.stderr.read() or "").strip()[-400:] or f"claude exited with code {proc.returncode}"
+    except OSError as e:
+        err = f"Could not start claude: {e}"
+
+    with state() as st:
+        b = st["bots"][bot]
+        if err and session and "session" in err.lower():
+            b["session"] = None  # stale session: start fresh next time
+        else:
+            b["session"] = new_session
+        if result:
+            add_msg(st, bot, "bot", result)
+            plan = extract_plan(result, bot)
+            if plan:
+                b["plan"] = plan
+        if err:
+            add_msg(st, bot, "sys", f"⚠ {err}")
+        if denied:
+            add_msg(st, bot, "sys", "Blocked (outside this bot's permissions): " + ", ".join(sorted(set(denied))))
+        b["busy"], b["status"], b["pid"] = False, "", None
+
+
+def cmd_stop():
+    with state() as st:
+        bot = st["bot"]
+        b = st["bots"][bot]
+        if b["pid"] and alive(b["pid"]):
+            try:
+                os.killpg(b["pid"], signal.SIGTERM)
+            except OSError:
+                pass
+        if b["busy"]:
+            add_msg(st, bot, "sys", "Stopped.")
+        b["busy"], b["status"], b["pid"] = False, "", None
+
+
+def cmd_clear():
+    cmd_stop()
+    with state() as st:
+        b = st["bots"][st["bot"]]
+        b["messages"], b["session"], b["plan"], b["note"] = [], None, None, ""
+
+
+def cmd_copy():
+    with state(write=False) as st:
+        msgs = [m for m in st["bots"][st["bot"]]["messages"] if m["role"] == "bot"]
+    if msgs:
+        subprocess.run(["xclip", "-selection", "clipboard"], input=msgs[-1]["text"], text=True)
+        subprocess.run(["dunstify", "-a", "AIAssist", "-t", "1500", "Copied last reply"])
+
+
+# --------------------------------------------------------------------------- file plans
+def inside(path, roots):
+    rp = os.path.realpath(path)
+    return any(rp == os.path.realpath(r) or rp.startswith(os.path.realpath(r) + os.sep) for r in roots)
+
+
+def is_root(path, roots):
+    return any(os.path.realpath(path) == os.path.realpath(r) for r in roots)
+
+
+def run_plan(plan, roots):
+    done, failed, undo = [], [], []
+    x = lambda p: os.path.expanduser(str(p))
+    for op in plan:
+        k = op.get("op")
+        try:
+            if k == "mkdir":
+                p = x(op["path"])
+                if not inside(p, roots):
+                    raise ValueError("outside allowed folders")
+                os.makedirs(p, exist_ok=True)
+                done.append(f"mkdir {short(p)}")
+            elif k in ("move", "rename"):
+                src, dst = x(op["src"]), x(op["dst"])
+                if not (inside(src, roots) and inside(dst, roots)) or is_root(src, roots):
+                    raise ValueError("outside allowed folders")
+                if not os.path.exists(src):
+                    raise ValueError("source missing")
+                if op["dst"].endswith("/") or os.path.isdir(dst):
+                    os.makedirs(dst, exist_ok=True)
+                    dst = os.path.join(dst, os.path.basename(src.rstrip("/")))
+                if os.path.exists(dst):
+                    raise ValueError("destination exists")
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.move(src, dst)
+                undo.append(f"mv {json.dumps(dst)} {json.dumps(src)}")
+                done.append(f"{k} {short(src)} -> {short(dst)}")
+            elif k == "trash":
+                p = x(op["path"])
+                if not inside(p, roots) or is_root(p, roots):
+                    raise ValueError("outside allowed folders")
+                r = subprocess.run(["gio", "trash", p], capture_output=True, text=True)
+                if r.returncode:
+                    raise ValueError(r.stderr.strip() or "gio trash failed")
+                done.append(f"trash {short(p)}")
+            else:
+                raise ValueError(f"unknown op {k}")
+        except (KeyError, ValueError, OSError) as e:
+            failed.append(f"{k} {short(str(op.get('src') or op.get('path') or ''))}: {e}")
+    os.makedirs(DATA, exist_ok=True)
+    with open(ACTLOG, "a") as f:
+        f.write(f"\n# {datetime.now():%Y-%m-%d %H:%M:%S}\n")
+        f.writelines(f"# done: {d}\n" for d in done)
+        f.writelines(f"# failed: {d}\n" for d in failed)
+        f.writelines(f"# undo: {u}\n" for u in reversed(undo))
+    return done, failed
+
+
+def cmd_apply():
+    with state() as st:
+        bot = st["bot"]
+        b = st["bots"][bot]
+        plan, b["plan"] = b["plan"], None
+        if not plan:
+            return
+        done, failed = run_plan(plan, BOTS[bot]["roots"])
+        msg = f"✔ Applied {len(done)} change(s)."
+        if failed:
+            msg += f"\n✖ {len(failed)} skipped:\n" + "\n".join(failed[:8])
+        msg += f"\nUndo commands are logged in {short(ACTLOG)}"
+        add_msg(st, bot, "sys", msg)
+        b["note"] = ("[The user APPLIED your file plan. Done: " + "; ".join(done)
+                     + (". Failed: " + "; ".join(failed) if failed else "") + "]")
+
+
+def cmd_discard():
+    with state() as st:
+        b = st["bots"][st["bot"]]
+        if b["plan"]:
+            b["plan"] = None
+            b["note"] = "[The user DISCARDED your file plan.]"
+            add_msg(st, st["bot"], "sys", "Plan discarded.")
+
+
+# --------------------------------------------------------------------------- quote
+def cmd_quote():
+    with state() as st:
+        if st.get("quote_busy"):
+            return
+        st["quote"], st["quote_busy"] = random_quote(), True
+    spawn("_quote")
+
+
+def cmd_quote_worker():
+    src = random.choice(QUOTE_SOURCES)
+    prompt = (f"Give one short, uplifting verse or teaching from {src} about effort, focus, courage, "
+              f"peace or perseverance (variety seed {random.randint(1, 99999)}). It must be a real, accurately "
+              "quoted passage with a correct reference; if unsure, pick a well-known verse you are certain of. "
+              "Reply with ONLY one line, no markdown, exactly: <quote> — <reference>. Max 30 words.")
+    quote = None
+    try:
+        r = subprocess.run([claude_bin(), "-p", prompt, "--model", provider()[1]["quote"], "--tools", "",
+                            "--strict-mcp-config", "--setting-sources", "project",
+                            "--no-session-persistence"],
+                           capture_output=True, text=True, timeout=90, cwd=CACHE, env=claude_env())
+        line = r.stdout.strip().splitlines()[0] if r.stdout.strip() else ""
+        line = re.sub(r"[*_`]", "", line).strip().strip('"“”')
+        parts = [p.strip() for p in line.split("—")]
+        if r.returncode == 0 and len(parts) >= 2 and len(line) < 260:
+            body = parts[0].strip('"“” ')
+            quote = f"{body} — {parts[1]}"
+    except (OSError, subprocess.TimeoutExpired, IndexError):
+        pass
+    with state() as st:
+        if quote:
+            st["quote"] = quote
+        st["quote_busy"] = False
+
+
+# --------------------------------------------------------------------------- main
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__ or "see header")
+        return
+    c, rest = a[0].lstrip("-"), a[1:]
+    if c == "listen":
+        cmd_listen()
+    elif c == "toggle":
+        cmd_toggle()
+    elif c == "close":
+        if voice_pid():
+            cmd_voice()
+        eww("close", WINDOW)
+    elif c == "bot" and rest:
+        cmd_bot(rest[0])
+    elif c == "send":
+        cmd_send(sys.stdin.read() if rest == ["-"] else " ".join(rest))
+    elif c == "preset" and rest:
+        cmd_preset(rest[0])
+    elif c == "stop":
+        cmd_stop()
+    elif c == "clear":
+        cmd_clear()
+    elif c == "apply":
+        cmd_apply()
+    elif c == "discard":
+        cmd_discard()
+    elif c == "quote":
+        cmd_quote()
+    elif c == "voice":
+        cmd_voice()
+    elif c == "voice-tap":
+        cmd_voice_tap()
+    elif c == "voicestream":
+        cmd_voicestream()
+    elif c == "screen":
+        cmd_screen()
+    elif c == "copy":
+        cmd_copy()
+    elif c == "_run" and len(rest) >= 2:
+        cmd_run(rest[0], rest[1])
+    elif c == "_quote":
+        cmd_quote_worker()
+    else:
+        print("Unknown command. See the header of this script.")
+
+
+if __name__ == "__main__":
+    main()

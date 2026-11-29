@@ -1,0 +1,119 @@
+#!/bin/sh
+# =============================================================
+# AIAct - safe GUI-automation actions for the AIAssist bots.
+# The bots may only run this helper (plus a few read-only tools),
+# so everything they can "do" on the desktop is listed here.
+# =============================================================
+
+SHOTS="$HOME/.cache/aiassist/shots"
+BROWSER="firefox"
+EDITOR_APP="geany"
+
+usage() {
+	cat <<-EOF
+	AIAct <action> [args]
+	  open <path>            Open a file/folder with its default app (xdg-open)
+	  edit <path> [line]     Open a file in the text editor (geany), optional line
+	  nvim <path> [line]     Open a file in nvim in a terminal, optional line number
+	  web <url>              Open a URL in a new browser tab
+	  google <query...>      Google search in the browser
+	  notebooklm             Open Google NotebookLM
+	  folder <path>          Open a folder in Thunar
+	  music-library          List songs in the MPD library
+	  music-search <query>   Search the MPD library
+	  music-play <query>     Queue matching songs and start playing the first one
+	  music-now              Show the current song / status
+	  music-toggle           Play / pause
+	  ncmpcpp                Open the ncmpcpp music terminal
+	  (YouTube music: use the YTMusic command)
+	  windows                List open windows (id, desktop, class, title)
+	  focus <class|title>    Focus a window by class or title
+	  type <text...>         Type text into the focused window
+	  key <keys>             Send a key combo to the focused window (e.g. ctrl+s)
+	  screenshot             Screenshot the screen; prints the PNG path
+	  notify <title> [body]  Show a desktop notification
+	EOF
+}
+
+expand() { case "$1" in "~"/*) printf '%s' "$HOME/${1#"~/"}" ;; *) printf '%s' "$1" ;; esac; }
+
+action="$1"
+[ -n "$action" ] && shift
+
+case "$action" in
+	open)
+		p=$(expand "$1"); [ -e "$p" ] || { echo "Not found: $p"; exit 1; }
+		setsid -f xdg-open "$p" >/dev/null 2>&1; echo "Opened $p" ;;
+	edit)
+		p=$(expand "$1"); [ -n "$p" ] || { echo "Need a path"; exit 1; }
+		if [ -n "$2" ]; then setsid -f "$EDITOR_APP" "+$2" "$p" >/dev/null 2>&1
+		else setsid -f "$EDITOR_APP" "$p" >/dev/null 2>&1; fi
+		echo "Opened $p in $EDITOR_APP" ;;
+	nvim)
+		p=$(expand "$1"); case "$p" in /*) ;; *) echo "Need a full path"; exit 1 ;; esac
+		set -- "$2"; case "$1" in *[!0-9]*) echo "Line must be a number"; exit 1 ;; esac
+		t=alacritty; command -v "$t" >/dev/null || t=kitty
+		if [ -n "$1" ]; then setsid -f "$t" -e nvim "+$1" -- "$p" >/dev/null 2>&1
+		else setsid -f "$t" -e nvim -- "$p" >/dev/null 2>&1; fi
+		echo "Opened $p in nvim" ;;
+	web)
+		[ -n "$1" ] || { echo "Need a URL"; exit 1; }
+		setsid -f "$BROWSER" --new-tab "$1" >/dev/null 2>&1; echo "Opened $1" ;;
+	google)
+		q=$(printf '%s' "$*" | jq -sRr @uri)
+		setsid -f "$BROWSER" --new-tab "https://www.google.com/search?q=$q" >/dev/null 2>&1
+		echo "Searching Google for: $*" ;;
+	notebooklm)
+		setsid -f "$BROWSER" --new-tab "https://notebooklm.google.com/" >/dev/null 2>&1
+		echo "Opened NotebookLM" ;;
+	folder)
+		p=$(expand "${1:-$HOME}"); setsid -f thunar "$p" >/dev/null 2>&1; echo "Opened folder $p" ;;
+	music-library)
+		mpc listall 2>&1 | head -n 400 ;;
+	music-search)
+		mpc search any "$*" 2>&1 | head -n 60 ;;
+	music-play)
+		[ -n "$*" ] || { echo "Need a query"; exit 1; }
+		YTMusic pause >/dev/null 2>&1   # don't play over YouTube
+		before=$(mpc playlist | wc -l)
+		mpc searchadd any "$*" >/dev/null 2>&1
+		after=$(mpc playlist | wc -l)
+		if [ "$after" -gt "$before" ]; then
+			mpc play $((before + 1)) 2>&1 | head -n 1
+		else
+			echo "No song matched: $*"
+		fi ;;
+	music-now)
+		mpc status 2>&1 ;;
+	music-toggle)
+		mpc toggle 2>&1 | head -n 2 ;;
+	ncmpcpp)
+		setsid -f OpenApps --music >/dev/null 2>&1; echo "Opened ncmpcpp" ;;
+	windows)
+		for id in $(bspc query -N -n .window); do
+			d=$(bspc query -D -n "$id" --names)
+			c=$(xprop -id "$id" WM_CLASS 2>/dev/null | sed 's/.*= //')
+			t=$(xdotool getwindowname "$id" 2>/dev/null)
+			echo "$id [$d] $c :: $t"
+		done ;;
+	focus)
+		[ -n "$1" ] || { echo "Need a class or title"; exit 1; }
+		id=$(xdotool search --onlyvisible --class "$1" 2>/dev/null | head -n1)
+		[ -n "$id" ] || id=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -n1)
+		[ -n "$id" ] || { echo "No window matching $1"; exit 1; }
+		bspc node "$id" -f 2>/dev/null || xdotool windowactivate "$id"
+		echo "Focused $id" ;;
+	type)
+		sleep 0.3; xdotool type --delay 12 -- "$*"; echo "Typed text" ;;
+	key)
+		sleep 0.2; xdotool key -- "$1"; echo "Sent $1" ;;
+	screenshot)
+		mkdir -p "$SHOTS"
+		f="$SHOTS/shot-$(date +%H%M%S).png"
+		maim -u "$f" && echo "$f" ;;
+	notify)
+		dunstify -a AIAssist "$1" "$2" 2>/dev/null || notify-send "$1" "$2"
+		echo "Notified" ;;
+	*)
+		usage ;;
+esac

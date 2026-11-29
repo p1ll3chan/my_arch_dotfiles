@@ -106,5 +106,5 @@ geany_theme="z0mbi3-z0mbi3Night"
 ENGINE="Default"
 
 CUSTOM_DIR="/path/to/your/wallpapers/directory"
-DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/karla/walls/wall-02.webp"
+DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/karla/walls/wall-03.webp"
 ANIMATED_WALL="$HOME/.config/bspwm/config/assets/animated_wall.mp4"

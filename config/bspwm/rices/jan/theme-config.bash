@@ -106,5 +106,5 @@ geany_theme="z0mbi3-CyberPunk"
 ENGINE="Default"
 
 CUSTOM_DIR="/path/to/your/wallpapers/directory"
-DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/jan/walls/wall-02.webp"
+DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/jan/walls/wall-05.webp"
 ANIMATED_WALL="$HOME/.config/bspwm/config/assets/animated_wall.mp4"

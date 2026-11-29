@@ -1,0 +1,12 @@
+# Folders the AI bots may create, edit and modify files in (one per line).
+# Read by bin/AIShell and bin/AIAssist. Applies to the next message.
+# Don't add ~ itself or hidden folders (~/.config, ~/.ssh ...).
+~/Downloads
+~/Documents
+~/Desktop
+~/Projects
+~/Music
+~/Pictures
+~/Videos
+~/Public
+~/Templates

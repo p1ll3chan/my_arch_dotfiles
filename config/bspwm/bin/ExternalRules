@@ -43,6 +43,16 @@ case "$class" in
     Thunar)
         result "desktop=^2 follow=on"
         ;;
+    BraveMusic)
+        # Hidden Brave instance that plays YouTube music for AIAssist (YTMusic)
+        result "hidden=on"
+        ;;
+    Eww)
+        # AI Assistant chat: a "normal" window (eww snaps other types back when dragged), so float it here
+        case "$(xprop -id "$wid" WM_NAME 2>/dev/null)" in
+            *"Eww - aichat"*) result "state=floating sticky=on layer=above border=off" ;;
+        esac
+        ;;
     firefox|Navigator)
         result "desktop=^3 follow=on"
         ;;

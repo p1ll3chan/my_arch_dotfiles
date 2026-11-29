@@ -97,6 +97,9 @@ case "$1" in
 	--player)
 		eww -c "$WIDGET_DIR" open --toggle music
 		;;
+	--aiassist)
+		AIAssist toggle
+		;;
 	*)
 		echo "Invalid Option"
 		;;
