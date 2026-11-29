@@ -1,2 +1,4 @@
-# Run this single command to fully install the workspace:
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/p1ll3chan/dotfiles/main/RiceInstaller)"
+# Run this single command (as your normal user, not root) on a fresh Arch/Manjaro install:
+bash <(curl -fsSL https://raw.githubusercontent.com/p1ll3chan/my_arch_dotfiles/main/RiceInstaller)
+
+# Unattended:  bash <(curl -fsSL https://raw.githubusercontent.com/p1ll3chan/my_arch_dotfiles/main/RiceInstaller) --yes

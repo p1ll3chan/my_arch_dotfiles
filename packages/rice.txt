@@ -1,0 +1,131 @@
+# Packages required by the bspwm rice (used by RiceInstaller).
+#
+# Format: one package per line. "a|b|c" means "install the first one that is
+# available" (official repos -> chaotic-aur / gh0stzk repo -> AUR).
+# Missing packages are reported but never abort the install.
+#
+# Hardware/distro specific things (kernel, bootloader, GPU drivers, desktop
+# environments) intentionally do NOT belong here - the installer handles
+# VM guest tools and the display manager itself.
+
+# --- Base tooling ----------------------------------------------------------
+base-devel
+git
+curl
+wget
+rsync
+unzip
+zip
+jq
+pacman-contrib
+xdg-user-dirs
+xdg-utils
+inotify-tools
+
+# --- Xorg ------------------------------------------------------------------
+xorg-server
+xorg-xinit
+xorg-xrandr
+xorg-xsetroot
+xorg-xdpyinfo
+xorg-xprop
+xorg-xwininfo
+xorg-xkill
+
+# --- Window manager & desktop pieces ---------------------------------------
+bspwm
+sxhkd
+polybar
+rofi
+dunst
+picom
+feh
+eww|eww-git
+xsettingsd
+jgmenu
+clipcat
+xdo
+xdotool
+xqp
+xclip
+xcolor
+maim
+i3lock-color
+xwinwrap-0.9-bin|xwinwrap-git
+lxsession-gtk3|lxsession
+polkit
+libnotify
+libinput-gestures
+imagemagick
+webp-pixbuf-loader
+bubblewrap
+python
+
+# --- Terminals / apps ------------------------------------------------------
+alacritty
+kitty
+st-gh0stzk
+thunar
+tumbler
+ffmpegthumbnailer
+gvfs
+gvfs-mtp
+simple-mtpfs
+geany
+firefox
+mpv
+ffmpeg
+yazi
+neovim
+tmux
+fastfetch
+
+# --- Audio / media ---------------------------------------------------------
+pamixer
+playerctl
+mpd
+mpc
+ncmpcpp
+pavucontrol
+
+# --- Network / bluetooth / power -------------------------------------------
+networkmanager
+network-manager-applet
+bluez
+bluez-utils
+brightnessctl
+
+# --- Shell -----------------------------------------------------------------
+zsh
+zsh-autosuggestions
+zsh-syntax-highlighting
+zsh-history-substring-search
+fzf-tab-git|fzf-tab
+fzf
+eza
+bat
+
+# --- Fonts -----------------------------------------------------------------
+ttf-jetbrains-mono-nerd
+ttf-terminus-nerd
+ttf-ubuntu-mono-nerd
+ttf-inconsolata
+noto-fonts
+noto-fonts-emoji
+
+# --- Themes (gh0stzk repo) -------------------------------------------------
+gh0stzk-gtk-themes
+gh0stzk-cursor-qogirr
+gh0stzk-icons-beautyline
+gh0stzk-icons-candy
+gh0stzk-icons-catppuccin-mocha
+gh0stzk-icons-dracula
+gh0stzk-icons-glassy
+gh0stzk-icons-gruvbox-plus-dark
+gh0stzk-icons-hack
+gh0stzk-icons-luv
+gh0stzk-icons-sweet-rainbow
+gh0stzk-icons-tokyo-night
+gh0stzk-icons-vimix-white
+gh0stzk-icons-zafiro
+gh0stzk-icons-zafiro-purple

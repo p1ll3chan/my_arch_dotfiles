@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 #  ██████╗ ██╗ ██████╗███████╗    ██╗███╗   ██╗███████╗████████╗ █████╗ ██╗     ██╗     ███████╗██████╗
 #  ██╔══██╗██║██╔════╝██╔════╝    ██║████╗  ██║██╔════╝╚══██╔══╝██╔══██╗██║     ██║     ██╔════╝██╔══██╗
 #  ██████╔╝██║██║     █████╗      ██║██╔██╗ ██║███████╗   ██║   ███████║██║     ██║     █████╗  ██████╔╝
@@ -6,652 +6,664 @@
 #  ██║  ██║██║╚██████╗███████╗    ██║██║ ╚████║███████║   ██║   ██║  ██║███████╗███████╗███████╗██║  ██║
 #  ╚═╝  ╚═╝╚═╝ ╚═════╝╚══════╝    ╚═╝╚═╝  ╚═══╝╚══════╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝╚═╝  ╚═╝
 #
-#	Author	-	gh0stzk / Modded by p1ll3chan
-#	Repo	-	https://github.com/p1ll3chan/dotfiles
-#	Last updated	-	24.03.2025 08:58:16
+#   Author  - gh0stzk / Modded by p1ll3chan
+#   Repo    - https://github.com/p1ll3chan/my_arch_dotfiles
 #
-#	RiceInstaller - Script to install my dotfiles
+#   One-shot installer for the bspwm rice. Works on Arch, Manjaro and other
+#   Arch-based distros, on bare metal and in virtual machines.
+#
+#   Usage:
+#     bash <(curl -fsSL https://raw.githubusercontent.com/p1ll3chan/my_arch_dotfiles/main/RiceInstaller)
+#     ./RiceInstaller [--yes] [--no-dm] [--no-repos]
 #
 # Copyright (C) 2021-2025 gh0stzk <z0mbi3.zk@protonmail.com>
 # Licensed under GPL-3.0 license
 
-# Colors
-CRE=$(tput setaf 1)    # Red
-CYE=$(tput setaf 3)    # Yellow
-CGR=$(tput setaf 2)    # Green
-CBL=$(tput setaf 4)    # Blue
-BLD=$(tput bold)       # Bold
-CNC=$(tput sgr0)       # Reset colors
+set -uo pipefail
 
-# Global vars
-backup_folder=~/.RiceBackup
-ERROR_LOG="$HOME/RiceError.log"
+# ---------------------------------------------------------------------------
+# Settings (override with environment variables)
+# ---------------------------------------------------------------------------
+REPO_URL="${DOTFILES_REPO:-https://github.com/p1ll3chan/my_arch_dotfiles.git}"
+REPO_BRANCH="${DOTFILES_BRANCH:-main}"
+REPO_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
+ORIGINAL_USER_HOME="/home/p1ll3chan"   # hardcoded paths in the configs get rewritten to $HOME
+RUN_ID="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$HOME/.RiceBackup/$RUN_ID"
+LOG_FILE="$HOME/RiceInstaller-$RUN_ID.log"
 
-# Logo
+ASSUME_YES=0
+INSTALL_DM=1
+ADD_REPOS=1
+
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes)   ASSUME_YES=1 ;;
+        --no-dm)    INSTALL_DM=0 ;;
+        --no-repos) ADD_REPOS=0 ;;
+        -h|--help)
+            sed -n '12,19p' "$0" 2>/dev/null
+            printf '  --yes       answer yes to every question\n  --no-dm     never install/enable a display manager\n  --no-repos  do not add the chaotic-aur and gh0stzk repositories\n'
+            exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$arg" >&2; exit 1 ;;
+    esac
+done
+
+# ---------------------------------------------------------------------------
+# Output helpers
+# ---------------------------------------------------------------------------
+if [ -t 1 ] && command -v tput >/dev/null 2>&1 && tput colors >/dev/null 2>&1; then
+    CRE=$(tput setaf 1); CYE=$(tput setaf 3); CGR=$(tput setaf 2)
+    CBL=$(tput setaf 4); BLD=$(tput bold);    CNC=$(tput sgr0)
+else
+    CRE=""; CYE=""; CGR=""; CBL=""; BLD=""; CNC=""
+fi
+
+# Everything is mirrored into the log file.
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+WARNINGS=()
+step()  { printf '\n%s%s==> %s%s\n' "$BLD" "$CBL" "$*" "$CNC"; }
+info()  { printf '  %s->%s %s\n' "$CGR" "$CNC" "$*"; }
+warn()  { printf '  %s!! %s%s\n' "$CYE" "$*" "$CNC"; WARNINGS+=("$*"); }
+die()   { printf '\n%s%sERROR:%s %s\n' "$BLD" "$CRE" "$CNC" "$*"; printf 'Full log: %s\n' "$LOG_FILE"; exit 1; }
+
+# Read answers from the terminal even when the script itself is piped in.
+ask() {
+    # ask "question" default(y|n)
+    local question="$1" default="${2:-y}" reply hint
+    if ((ASSUME_YES)); then
+        [ "$default" = y ]
+        return
+    fi
+    [ "$default" = y ] && hint="[Y/n]" || hint="[y/N]"
+    while :; do
+        printf '%s%s %s%s ' "$BLD" "$question" "$hint" "$CNC"
+        if ! read -r reply </dev/tty; then reply=""; fi
+        reply="${reply:-$default}"
+        case "$reply" in
+            [Yy]*) return 0 ;;
+            [Nn]*) return 1 ;;
+        esac
+    done
+}
+
 logo() {
-    text="$1"
-    printf "%b" "
-               %%%
-        %%%%%//%%%%%
-      %%************%%%
-  (%%//############*****%%
- %%%%**###&&&&&&&&&###**//
- %%(**##&&&#########&&&##**
- %%(**##*****#####*****##**%%%
- %%(**##     *****     ##**
-   //##   @@**   @@   ##//
-     ##     **###     ##
-     #######     #####//
-       ###**&&&&&**###
-       &&&         &&&
-       &&&////   &&
-          &&//@@@**
-            ..***
+    printf '%s%s' "$BLD" "$CRE"
+    cat <<'EOF'
 
-   ${BLD}${CRE}[ ${CYE}${text} ${CRE}]${CNC}\n\n"
+        %%%
+ %%%%%//%%%%%
+%%************%%%      p1ll3chan bspwm rice
+(%%//############*****%%
+%%%%**###&&&&&&&&&###**//
+EOF
+    printf '%s\n' "$CNC"
 }
 
-# Handle errors
-log_error() {
-    error_msg=$1
-    timestamp=$(date +"%Y-%m-%d %H:%M:%S")
+# ---------------------------------------------------------------------------
+# Checks
+# ---------------------------------------------------------------------------
+DISTRO_ID=""
+VIRT="none"
 
-    printf "%s" "[${timestamp}] ERROR: ${error_msg}\n" >> "$ERROR_LOG"
-    printf "%s%sERROR:%s %s\n" "${CRE}" "${BLD}" "${CNC}" "${error_msg}" >&2
-}
-
-# Verificaciones iniciales
 initial_checks() {
-    # Verificar usuario root
-    if [ "$(id -u)" = 0 ]; then
-        log_error "This script MUST NOT be run as root user."
-        exit 1
-    fi
+    [ "$(id -u)" -ne 0 ] || die "Run this as your normal user, not root (sudo is used where needed)."
+    command -v pacman >/dev/null 2>&1 || die "pacman not found - this installer only supports Arch-based systems."
+    command -v sudo   >/dev/null 2>&1 || die "sudo is not installed. As root run: pacman -S sudo, then add your user to the wheel group."
 
-    # Verificar directorio HOME
-    if [ "$PWD" != "$HOME" ]; then
-        log_error "The script must be executed from HOME directory."
-        exit 1
-    fi
+    DISTRO_ID=$(. /etc/os-release 2>/dev/null; printf '%s' "${ID:-unknown}")
+    VIRT=$(systemd-detect-virt 2>/dev/null || true)
+    VIRT=${VIRT:-none}
 
-    # Verificar conexión a internet
-    if ! ping -q -c 1 -W 1 8.8.8.8 >/dev/null 2>&1; then
-        log_error "No internet connection detected."
-        exit 1
+    # ICMP is often blocked in VMs (VirtualBox NAT), so check over HTTPS instead of ping.
+    if ! curl -fsSI --max-time 15 https://archlinux.org >/dev/null 2>&1 \
+       && ! curl -fsSI --max-time 15 https://github.com >/dev/null 2>&1; then
+        die "No internet connection detected."
     fi
 }
 
-# Internal verification function
-is_installed() {
-    pacman -Qq "$1" >/dev/null 2>&1
-}
-
-is_reflector() {
-    if ! command -v reflector >/dev/null 2>&1; then
-        # Mensaje de instalación
-        printf "\t%b\n" "${BLD}${CBL}Installing reflector to get the best mirrors...${CNC}"
-        sudo pacman -Syy 2>&1 | tee -a "$ERROR_LOG" >/dev/null
-        sudo pacman -S reflector --noconfirm 2>&1 | tee -a "$ERROR_LOG" >/dev/null
+sudo_keepalive() {
+    info "sudo access is needed for installing packages."
+    # Passwordless sudo needs no prompt; otherwise prompt on the terminal even
+    # when the script itself is piped in. Without a usable /dev/tty fall back to stdin.
+    if ! sudo -n true 2>/dev/null; then
+        if { : </dev/tty; } 2>/dev/null; then
+            sudo -v </dev/tty || die "Could not obtain sudo privileges."
+        else
+            sudo -v || die "Could not obtain sudo privileges."
+        fi
     fi
+    while true; do sudo -n true; sleep 50; kill -0 "$$" 2>/dev/null || exit; done 2>/dev/null &
+    SUDO_KEEPALIVE_PID=$!
+    trap 'kill "$SUDO_KEEPALIVE_PID" 2>/dev/null' EXIT
 }
 
 welcome() {
-    clear
-    logo "Welcome $USER"
+    clear 2>/dev/null || true
+    logo
+    cat <<EOF
+${BLD}${CGR}This script will:${CNC}
+  - Update the system and install the rice's packages (missing ones are skipped, not fatal)
+  - Add the ${CBL}chaotic-aur${CNC} and ${CBL}gh0stzk-dotfiles${CNC} repositories (pre-built AUR packages)
+  - Download the dotfiles to ${CBL}$REPO_DIR${CNC}
+  - Back up existing configs to ${CBL}$BACKUP_DIR${CNC}
+  - Install the configs, fonts and scripts
+  - Set up a login session (startx + a display manager if you don't have one)
+  - Install guest tools and safe compositor settings when running in a VM
+  - Change your shell to zsh
 
-    printf "%b" "${BLD}${CGR}This script will install my dotfiles and this is what it will do:${CNC}
+  Detected: distro=${CYE}$DISTRO_ID${CNC}  virtualization=${CYE}$VIRT${CNC}
+  Log file: ${CBL}$LOG_FILE${CNC}
 
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} 2 Repositories will be installed. ${CBL}gh0stzk-dotfiles${CNC} and ${CBL}Chaotic-Aur${CNC}
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} Check necessary dependencies and install them
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} Download my dotfiles in ${HOME}/dotfiles
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} Backup of possible existing configurations (bspwm, polybar, etc...)
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} Install my configuration
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} Enabling MPD service (Music player daemon)
-  ${BLD}${CGR}[${CYE}i${CGR}]${CNC} Change your shell to zsh shell
-
-${BLD}${CGR}[${CRE}!${CGR}]${CNC} ${BLD}${CRE}My dotfiles DO NOT modify any of your system configurations${CNC}
-${BLD}${CGR}[${CRE}!${CGR}]${CNC} ${BLD}${CRE}This script does NOT have the potential power to break your system${CNC}
-
-"
-
-    while :; do
-        printf " %b" "${BLD}${CGR}Do you wish to continue?${CNC} [y/N]: "
-        read -r yn
-        case "$yn" in
-            [Yy])
-                break ;;
-            [Nn]|"")
-                printf "\n%b\n" "${BLD}${CYE}Operation cancelled${CNC}"
-                exit 0 ;;
-            *)
-                printf "\n%b\n" "${BLD}${CRE}Error:${CNC} Just write '${BLD}${CYE}y${CNC}' or '${BLD}${CYE}n${CNC}'" ;;
-        esac
-    done
+EOF
+    ((ASSUME_YES)) && return 0
+    ask "Do you wish to continue?" n || { printf 'Operation cancelled.\n'; exit 0; }
 }
 
-add_gh0stzk_repo() {
-    clear
-    logo "Add gh0stzk custom repo"
-    repo_name="gh0stzk-dotfiles"
-    sleep 2
+# ---------------------------------------------------------------------------
+# Pacman / repositories
+# ---------------------------------------------------------------------------
+# --disable-download-timeout: slow VM/NAT networking otherwise aborts with "Operation too slow".
+pac() { sudo pacman --noconfirm --disable-download-timeout "$@"; }
 
-    # Mensaje de instalación del repositorio
-    printf "%b\n" "${BLD}${CYE}Installing ${CBL}${repo_name}${CYE} repository...${CNC}"
+prepare_system() {
+    step "Preparing pacman"
 
-    # Verificar si ya existe la sección en pacman.conf
-    if ! grep -q "\[${repo_name}\]" /etc/pacman.conf; then
-        # Agregar repo al final del archivo
-        if printf "\n[%s]\nSigLevel = Optional TrustAll\nServer = http://gh0stzk.github.io/pkgs/x86_64\n" "$repo_name" \
-           | sudo tee -a /etc/pacman.conf >/dev/null 2>> "$ERROR_LOG"; then
-            printf "\n%b\n" "${BLD}${CYE}${repo_name} ${CGR}repository added successfully!${CNC}"
-
-            # Actualizar bases de datos
-            if ! sudo pacman -Syy 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-                log_error "Database update failed"
-                return 1
-            fi
-        else
-            log_error "Error adding repository - check permissions"
-            return 1
-        fi
-    else
-        printf "\n%b\n" "${BLD}${CYE}The repository already exists and is configured${CNC}"
-        sleep 3
-        return 0
+    # Some fresh images ship an uninitialised keyring (no local signing key), which
+    # breaks `pacman-key --lsign-key` for chaotic-aur later on.
+    if [ -z "$(sudo pacman-key --list-secret-keys 2>/dev/null)" ]; then
+        info "Initialising the pacman keyring"
+        sudo pacman-key --init && sudo pacman-key --populate || warn "pacman-key init failed"
     fi
+
+    # Stale keyrings are the #1 reason fresh VM installs fail with "invalid or corrupted package".
+    local keyrings="archlinux-keyring"
+    [ "$DISTRO_ID" = "manjaro" ] && keyrings="archlinux-keyring manjaro-keyring"
+    # shellcheck disable=SC2086
+    pac -Sy --needed $keyrings || warn "Could not refresh keyrings"
+
+    if [ "$DISTRO_ID" = "arch" ] && ask "Rank the fastest Arch mirrors with reflector?" y; then
+        pac -S --needed reflector \
+          && sudo reflector --age 12 --protocol https --latest 20 --sort rate --save /etc/pacman.d/mirrorlist \
+          || warn "reflector failed - keeping the existing mirrorlist"
+    fi
+
+    info "Updating the system (avoids partial upgrades)"
+    pac -Syu --needed base-devel git curl rsync || die "System update failed. Fix pacman first (see log), then re-run."
 }
 
 add_chaotic_repo() {
-    clear
-    logo "Add chaotic-aur repository"
-    repo_name="chaotic-aur"
-    key_id="3056513887B78AEB"
-    sleep 2
+    grep -q '^\[chaotic-aur\]' /etc/pacman.conf && { info "chaotic-aur already configured"; return 0; }
+    step "Adding chaotic-aur repository"
 
-    # Mensaje de configuración del repositorio
-    printf "%b\n" "${BLD}${CYE}Installing ${CBL}${repo_name}${CYE} repository...${CNC}"
+    local key="3056513887B78AEB"
+    if ! sudo pacman-key --list-keys "$key" >/dev/null 2>&1; then
+        sudo pacman-key --recv-key "$key" --keyserver keyserver.ubuntu.com \
+          || sudo pacman-key --recv-key "$key" --keyserver hkps://keyserver.ubuntu.com:443 \
+          || sudo pacman-key --recv-key "$key" --keyserver hkps://keys.openpgp.org \
+          || { warn "Could not fetch the chaotic-aur key - skipping chaotic-aur (AUR builds will be used instead)"; return 1; }
+        sudo pacman-key --lsign-key "$key" || { warn "Could not sign the chaotic-aur key"; return 1; }
+    fi
 
-    # Verificar si ya existe la sección en pacman.conf
-    if grep -q "\[${repo_name}\]" /etc/pacman.conf; then
-        printf "%b\n" "\n${BLD}${CYE}Repository already exists in pacman.conf${CNC}"
-        sleep 3
+    pac -U --needed 'https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst' \
+                    'https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst' \
+      || { warn "Could not install chaotic-keyring/mirrorlist - skipping chaotic-aur"; return 1; }
+
+    printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' | sudo tee -a /etc/pacman.conf >/dev/null
+    info "chaotic-aur added"
+}
+
+add_gh0stzk_repo() {
+    grep -q '^\[gh0stzk-dotfiles\]' /etc/pacman.conf && { info "gh0stzk-dotfiles already configured"; return 0; }
+    step "Adding gh0stzk-dotfiles repository"
+
+    if ! curl -fsI --max-time 15 https://gh0stzk.github.io/pkgs/x86_64/gh0stzk-dotfiles.db >/dev/null 2>&1; then
+        warn "gh0stzk repository is unreachable - themes/icons/st from it will be skipped"
+        return 1
+    fi
+    printf '\n[gh0stzk-dotfiles]\nSigLevel = Optional TrustAll\nServer = https://gh0stzk.github.io/pkgs/x86_64\n' \
+        | sudo tee -a /etc/pacman.conf >/dev/null
+    info "gh0stzk-dotfiles added"
+}
+
+setup_repos() {
+    ((ADD_REPOS)) || { info "Skipping extra repositories (--no-repos)"; return; }
+    [ "$(uname -m)" = "x86_64" ] || { warn "Extra repos are x86_64 only - skipping"; return; }
+    add_chaotic_repo
+    add_gh0stzk_repo
+    pac -Sy || warn "Database refresh failed"
+}
+
+# ---------------------------------------------------------------------------
+# Dotfiles checkout
+# ---------------------------------------------------------------------------
+get_dotfiles() {
+    step "Getting the dotfiles"
+
+    # Running from inside a checkout? Use it as-is.
+    local self_dir=""
+    if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+        self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    fi
+    if [ -n "$self_dir" ] && [ -f "$self_dir/config/bspwm/bspwmrc" ]; then
+        REPO_DIR="$self_dir"
+        info "Using local checkout: $REPO_DIR"
         return 0
     fi
 
-    # Gestión de clave GPG
-    if ! pacman-key -l | grep -q "$key_id"; then
-        printf "%b\n" "${BLD}${CYE}Adding GPG key...${CNC}"
-        if ! sudo pacman-key --recv-key "$key_id" --keyserver keyserver.ubuntu.com 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            log_error "Failed to receive GPG key"
-            return 1
-        fi
-
-        printf "%b\n" "${BLD}${CYE}Signing key locally...${CNC}"
-        if ! sudo pacman-key --lsign-key "$key_id" 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            log_error "Failed to sign GPG key"
-            return 1
-        fi
+    if [ -d "$REPO_DIR/.git" ] && git -C "$REPO_DIR" remote get-url origin 2>/dev/null | grep -q 'my_arch_dotfiles'; then
+        info "Updating existing checkout in $REPO_DIR"
+        git -C "$REPO_DIR" pull --ff-only || warn "git pull failed - using the existing checkout"
     else
-        printf "\n%b\n" "${BLD}${CYE}GPG key already exists in keyring${CNC}"
+        if [ -e "$REPO_DIR" ]; then
+            info "Moving existing $REPO_DIR to ${REPO_DIR}_$RUN_ID"
+            mv "$REPO_DIR" "${REPO_DIR}_$RUN_ID" || die "Could not move $REPO_DIR out of the way"
+        fi
+        git clone --depth=1 --branch "$REPO_BRANCH" "$REPO_URL" "$REPO_DIR" || die "Cloning $REPO_URL failed"
     fi
+    [ -f "$REPO_DIR/config/bspwm/bspwmrc" ] || die "Checkout at $REPO_DIR does not contain config/bspwm"
+}
 
-    # Instalación de paquetes requeridos
-    chaotic_pkgs="chaotic-keyring chaotic-mirrorlist"
-    for pkg in $chaotic_pkgs; do
-        if ! pacman -Qq "$pkg" >/dev/null 2>&1; then
-            printf "%b\n" "${BLD}${CYE}Installing ${CBL}${pkg}${CNC}"
-            if ! sudo pacman -U --noconfirm "https://cdn-mirror.chaotic.cx/chaotic-aur/${pkg}.pkg.tar.zst" 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-                log_error "Failed to install ${pkg}"
-                return 1
-            fi
-        else
-            printf "%b\n" "${BLD}${CYE}${pkg} is already installed${CNC}"
+# ---------------------------------------------------------------------------
+# Packages
+# ---------------------------------------------------------------------------
+REPO_PKGS=()
+AUR_PKGS=()
+MISSING_PKGS=()
+
+in_sync_db()  { pacman -Si "$1" >/dev/null 2>&1; }
+satisfied()   { [ -z "$(pacman -T "$1" 2>/dev/null)" ]; }   # honours "provides"
+aur_exists()  { curl -fs --max-time 15 "https://aur.archlinux.org/rpc/v5/info?arg[]=$1" | grep -q '"resultcount":1'; }
+
+resolve_packages() {
+    local list="$REPO_DIR/packages/rice.txt" line alt chosen found
+    [ -f "$list" ] || die "Package list not found: $list"
+
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%%#*}"; line="${line//[[:space:]]/}"
+        [ -n "$line" ] || continue
+
+        # Already satisfied by any alternative?
+        found=0
+        for alt in ${line//|/ }; do satisfied "$alt" && { found=1; break; }; done
+        ((found)) && continue
+
+        chosen=""
+        for alt in ${line//|/ }; do in_sync_db "$alt" && { chosen="$alt"; break; }; done
+        if [ -n "$chosen" ]; then REPO_PKGS+=("$chosen"); continue; fi
+
+        for alt in ${line//|/ }; do aur_exists "$alt" && { chosen="$alt"; break; }; done
+        if [ -n "$chosen" ]; then AUR_PKGS+=("$chosen"); else MISSING_PKGS+=("$line"); fi
+    done < "$list"
+}
+
+install_repo_packages() {
+    ((${#REPO_PKGS[@]})) || return 0
+    info "Installing ${#REPO_PKGS[@]} packages from the repositories"
+    if ! pac -S --needed "${REPO_PKGS[@]}"; then
+        warn "Batch install failed (likely a conflict) - retrying one by one"
+        local p
+        for p in "${REPO_PKGS[@]}"; do
+            pac -S --needed "$p" || warn "Could not install $p"
+        done
+    fi
+}
+
+AUR_HELPER=""
+
+ensure_aur_helper() {
+    local h
+    for h in paru yay; do
+        command -v "$h" >/dev/null 2>&1 && { AUR_HELPER=$h; return 0; }
+    done
+    # Pre-built from a repo (chaotic-aur) if possible.
+    for h in paru paru-bin yay yay-bin; do
+        if in_sync_db "$h" && pac -S --needed "$h"; then
+            AUR_HELPER=${h%-bin}; return 0
         fi
     done
 
-    # Agregar configuración del repositorio
-    printf "\n%b\n" "${BLD}${CYE}Adding repository to pacman.conf...${CNC}"
-    if ! printf "\n[%s]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n" "$repo_name" \
-       | sudo tee -a /etc/pacman.conf >/dev/null 2>> "$ERROR_LOG"; then
-        log_error "Failed to add repository configuration"
-        return 1
-    fi
+    # Build from the AUR. Downloads from GitHub are flaky on VM/NAT networks,
+    # so retry, and fall back to yay if paru keeps failing.
+    local tmp attempt
+    tmp=$(mktemp -d)
+    for h in paru-bin yay-bin; do
+        for attempt in 1 2 3; do
+            info "Building $h from the AUR (attempt $attempt/3)"
+            rm -rf "${tmp:?}/$h"
+            if git clone --depth=1 "https://aur.archlinux.org/$h.git" "$tmp/$h" \
+               && (cd "$tmp/$h" && makepkg -si --noconfirm); then
+                AUR_HELPER=${h%-bin}; rm -rf "$tmp"; return 0
+            fi
+            sleep 5
+        done
+    done
+    rm -rf "$tmp"
+    return 1
+}
 
-    printf "%b\n" "\n${BLD}${CBL}${repo_name} ${CGR}Repository configured successfully!${CNC}"
-    sleep 3
+install_aur_packages() {
+    ((${#AUR_PKGS[@]})) || return 0
+    if ! ensure_aur_helper; then
+        warn "No AUR helper (paru/yay) could be installed - skipped AUR packages: ${AUR_PKGS[*]}"
+        return 0
+    fi
+    info "Building ${#AUR_PKGS[@]} packages from the AUR with $AUR_HELPER: ${AUR_PKGS[*]}"
+    local p flags
+    if [ "$AUR_HELPER" = paru ]; then
+        flags=(--skipreview)
+    else
+        flags=(--answerclean None --answerdiff None --answeredit None)
+    fi
+    for p in "${AUR_PKGS[@]}"; do
+        "$AUR_HELPER" -S --needed --noconfirm --removemake "${flags[@]}" "$p" </dev/null \
+          || warn "AUR build failed: $p"
+    done
+}
+
+install_audio_stack() {
+    # Don't fight an existing sound server (Manjaro ships either one).
+    if satisfied pulseaudio || satisfied pipewire-pulse; then return 0; fi
+    info "Installing PipeWire audio"
+    pac -S --needed pipewire pipewire-pulse wireplumber || warn "Could not install PipeWire"
+}
+
+install_vm_guest_tools() {
+    [ "$VIRT" = "none" ] && return 0
+    step "Virtual machine detected ($VIRT) - installing guest tools"
+    case "$VIRT" in
+        oracle)
+            pac -S --needed virtualbox-guest-utils && sudo systemctl enable vboxservice.service ;;
+        kvm|qemu)
+            pac -S --needed spice-vdagent qemu-guest-agent xf86-video-qxl \
+              || pac -S --needed spice-vdagent qemu-guest-agent ;;
+        vmware)
+            pac -S --needed open-vm-tools xf86-video-vmware gtkmm3 \
+              && sudo systemctl enable vmtoolsd.service vmware-vmblock-fuse.service ;;
+        microsoft)
+            pac -S --needed hyperv xf86-video-fbdev ;;
+        *)
+            info "No specific guest tools for '$VIRT'" ; true ;;
+    esac || warn "Guest tools for $VIRT could not be fully installed"
 }
 
 install_packages() {
-    clear
-    logo "Installing packages"
-    sleep 2
+    step "Resolving packages"
+    resolve_packages
+    info "repo: ${#REPO_PKGS[@]}  aur: ${#AUR_PKGS[@]}  unavailable: ${#MISSING_PKGS[@]}"
 
-    # Ensure reflector is installed and update mirrorlist
-    is_reflector
-    printf "%b\n\n" "${BLD}${CGR}Getting the 5 best and fastest mirrors${CNC}"
-    sudo reflector --verbose --age 12 --fastest 10 --score 10 --protocol https --latest 5 --sort rate --save /etc/pacman.d/mirrorlist
-    sudo pacman -Syy
+    step "Installing packages"
+    install_repo_packages
+    install_audio_stack
+    install_aur_packages
+    install_vm_guest_tools
 
-    # Ensure paru is available
-    if ! is_installed "paru-bin" && ! is_installed "paru"; then
-        printf "%b\n" "${BLD}${CYE}Installing paru...${CNC}"
-        sudo pacman -S --noconfirm paru-bin 2>&1 | tee -a "$ERROR_LOG" >/dev/null
-    fi
-
-    if [ -f "$HOME/dotfiles/packages.txt" ]; then
-        pkg_list=$(cat "$HOME/dotfiles/packages.txt" | tr '\n' ' ')
-        count=$(echo "$pkg_list" | wc -w)
-        printf "%b\n\n" "${BLD}${CBL}Checking and installing $count packages from packages.txt...${CNC}"
-        sleep 2
-
-        if paru -S --needed --noconfirm $pkg_list 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            printf "\n%b\n\n" "${BLD}${CGR}All packages installed successfully!${CNC}"
-        else
-            log_error "Critical error during batch installation"
-            printf "%b\n" "${BLD}${CRE}Installation failed! Check log for details${CNC}"
-            return 1
-        fi
-    else
-        log_error "packages.txt not found!"
-        printf "%b\n" "${BLD}${CRE}Could not find packages.txt in $HOME/dotfiles!${CNC}"
-        return 1
-    fi
-    sleep 3
+    ((${#MISSING_PKGS[@]})) && warn "Not found anywhere (skipped): ${MISSING_PKGS[*]}"
+    return 0
 }
 
-clone_dotfiles() {
-    clear
-    logo "Downloading dotfiles"
-    repo_url="https://github.com/p1ll3chan/dotfiles"
-    repo_dir="$HOME/dotfiles"
-    timestamp=$(date +"%Y%m%d-%H%M%S")
-    sleep 3
+# ---------------------------------------------------------------------------
+# Config files
+# ---------------------------------------------------------------------------
+INSTALL_NVIM=1
+INSTALL_FIREFOX=1
 
-    # Ensure git is installed
-    printf "%b\n" "${BLD}${CYE}Ensuring git is installed...${CNC}"
-    sudo pacman -S --needed --noconfirm git >/dev/null 2>&1
-
-    # Handle existing repository
-    if [ -d "$repo_dir" ]; then
-        backup_dir="${repo_dir}_$timestamp"
-        printf "%b\n" "${BLD}${CYE}Existing repository found - renaming to: ${CBL}${backup_dir}${CNC}"
-        mv -v "$repo_dir" "$backup_dir"
-    fi
-
-    # Clone new repository
-    printf "%b\n" "${BLD}${CYE}Cloning dotfiles from: ${CBL}${repo_url}${CNC}"
-    if git clone --depth=1 "$repo_url" "$repo_dir" >> "$ERROR_LOG" 2>&1; then
-        printf "%b\n\n" "${BLD}${CGR}Dotfiles cloned successfully!${CNC}"
-    else
-        log_error "Repository clone failed"
-        printf "%b\n" "${BLD}${CRE}Clone failed! Check ${CYE}$ERROR_LOG${CNC}"
-        return 1
-    fi
-
-    sleep 3
+backup_path() {
+    # Move an existing file/dir into the backup folder, keeping its path relative to $HOME.
+    local target="$1" rel dest
+    [ -e "$target" ] || [ -L "$target" ] || return 0
+    rel="${target#"$HOME"/}"
+    dest="$BACKUP_DIR/$rel"
+    mkdir -p "$(dirname "$dest")"
+    mv "$target" "$dest" && info "backed up ~/$rel"
 }
 
-backup_existing_config() {
-    clear
-    logo "Backup files"
-    date=$(date +%Y%m%d-%H%M%S)
-    sleep 2
-
-    printf "%b" "My dotfiles come with a lightweight, simple, and functional Neovim configuration.\nBut if you already have a custom, super pro Neovim configuration and don't want to try mine, just type 'n'\n"
-
-    while :; do
-        printf "%b" "${BLD}${CYE}Do you want to use my Neovim setup? ${CNC}[y/N]: "
-        read -r try_nvim
-        case "$try_nvim" in
-            [Yy]) try_nvim="y"; break ;;
-            [Nn]) try_nvim="n"; break ;;
-            *) printf " %b%bError:%b write 'y' or 'n'\n" "${BLD}" "${CRE}" "${CNC}" ;;
-        esac
-    done
-
-    printf "\nMy dotfiles come with a beautiful, minimalist Firefox theme, but if you don't want to try it, just type 'n'.\n"
-
-    while :; do
-        printf "%b" "${BLD}${CYE}Do you want to use my Firefox theme? ${CNC}[y/N]: "
-        read -r try_firefox
-        case "$try_firefox" in
-            [Yy]) try_firefox="y"; break ;;
-            [Nn]) try_firefox="n"; break ;;
-            *) printf " %b%bError:%b write 'y' or 'n'\n" "${BLD}" "${CRE}" "${CNC}" ;;
-        esac
-    done
-
-    mkdir -p "$backup_folder" 2>> "$ERROR_LOG"
-    printf "\n%b\n\n" "${BLD}${CYE}Backup directory: ${CBL}$backup_folder${CNC}"
-    sleep 2
-
-    backup_item() {
-        type=$1
-        path=$2
-        target=$3
-        base_name=$(basename "$path")
-        exists=0
-
-        if [ "$type" = "d" ] && [ -d "$path" ]; then
-            exists=1
-        elif [ "$type" = "f" ] && [ -f "$path" ]; then
-            exists=1
-        fi
-
-        if [ "$exists" -eq 1 ]; then
-            if mv "$path" "$backup_folder/${target}_${date}" 2>> "$ERROR_LOG"; then
-                printf " %s%s %sbackup successful%s\n" "$BLD" "$base_name" "$CBL" "$CNC"
-            else
-                log_error "Error backup: $base_name"
-                printf " %s%s %sbackup failed%s\n" "$BLD$CRE" "$base_name" "$CYE" "$CNC"
-            fi
-            sleep 0.5
-        else
-            printf " %s%s %snot found%s\n" "$BLD$CYE" "$base_name" "$CBL" "$CNC"
-            sleep 0.3
-        fi
-    }
-
-    config_folders="bspwm alacritty clipcat picom rofi eww sxhkd dunst kitty polybar geany gtk-3.0 ncmpcpp yazi tmux zsh mpd paru"
-
-    for folder in $config_folders; do
-        backup_item d "$HOME/.config/$folder" "$folder"
-    done
-
-    if [ "$try_nvim" = "y" ]; then
-        backup_item d "$HOME/.config/nvim" "nvim"
+ask_options() {
+    step "Options"
+    if [ -d "$HOME/.config/nvim" ]; then
+        ask "Replace your Neovim config with the one from these dotfiles?" n || INSTALL_NVIM=0
     fi
-
-    if [ "$try_firefox" = "y" ]; then
-        if [ ! -d "$HOME/.mozilla" ]; then
-            printf "%b\n" "${BLD}${CYE}Creating Firefox profile...${CNC}"
-            timeout 1s firefox --headless --display=0 >/dev/null 2>&1
-            sleep 1
-        fi
-
-        firefox_profile=$(find "$HOME/.mozilla/firefox" -maxdepth 1 -type d -name '*.default-release' 2>/dev/null | head -1)
-        if [ -n "$firefox_profile" ]; then
-            backup_item d "${firefox_profile}/chrome" "chrome"
-            backup_item f "${firefox_profile}/user.js" "user.js"
-        fi
-    fi
-
-    single_files="$HOME/.zshrc $HOME/.gtkrc-2.0 $HOME/.icons"
-    for item in $single_files; do
-        case "$item" in
-            *".icons") backup_item d "$item" ".icons" ;;
-            *) backup_item f "$item" "$(basename "$item")" ;;
-        esac
-    done
-
-    printf "\n%b\n\n" "${BLD}${CGR}Backup completed!${CNC}"
-    sleep 3
+    ask "Install the Firefox theme and startup page?" y || INSTALL_FIREFOX=0
 }
 
-install_dotfiles() {
-    clear
-    logo "Installing dotfiles.."
-    printf "%s%s Copying files to respective directories...%s\n\n" "$BLD" "$CBL" "$CNC"
-    sleep 2
+install_configs() {
+    step "Installing configs (backups go to $BACKUP_DIR)"
+    mkdir -p "$HOME/.config" "$HOME/.local/bin" "$HOME/.local/share" "$BACKUP_DIR"
 
-    # Create required directories
-    for dir in "$HOME/.config" "$HOME/.local/bin" "$HOME/.local/share"; do
-        if [ ! -d "$dir" ]; then
-            mkdir -p "$dir" 2>> "$ERROR_LOG" && \
-            printf "%s%sCreated directory: %s%s%s\n" "$BLD" "$CGR" "$CBL" "$dir" "$CNC"
-        fi
+    local src dir name
+    for src in "$REPO_DIR"/config/*/; do
+        name=$(basename "$src")
+        [ "$name" = "nvim" ] && ((INSTALL_NVIM == 0)) && continue
+        dir="$HOME/.config/$name"
+        backup_path "$dir"
+        rsync -a \
+            --exclude '__pycache__/' \
+            --exclude '.first_run_done' \
+            --exclude '*.bak' \
+            --exclude 'mpd/mpd.db' --exclude 'mpd/mpdstate' --exclude 'mpd/log' \
+            --exclude 'ncmpcpp/error.log' \
+            --exclude 'zcompdump*' \
+            "$src" "$dir/"
+        info "installed ~/.config/$name"
+    done
+    # Legacy copy of the scripts; bspwm uses bin/ and config/ only.
+    rm -rf "$HOME/.config/bspwm/src"
+
+    for name in applications asciiart fonts startup-page; do
+        [ -d "$REPO_DIR/misc/$name" ] || continue
+        rsync -a "$REPO_DIR/misc/$name/" "$HOME/.local/share/$name/"
+    done
+    if [ -d "$REPO_DIR/misc/bin" ]; then
+        rsync -a "$REPO_DIR/misc/bin/" "$HOME/.local/bin/"
+        chmod +x "$HOME/.local/bin/"* 2>/dev/null
+    fi
+
+    for name in .zshrc .gtkrc-2.0 .icons; do
+        [ -e "$REPO_DIR/home/$name" ] || continue
+        backup_path "$HOME/$name"
+        cp -a "$REPO_DIR/home/$name" "$HOME/$name"
     done
 
-    # Generic function to copy files
-    copy_files() {
-        source="$1"
-        target="$2"
-        item_name=$(basename "$source")
+    # Make every script executable (git on some filesystems drops the bit).
+    chmod +x "$HOME/.config/bspwm/bspwmrc" "$HOME/.config/bspwm/bin/"* "$HOME/.config/bspwm/config/modules/"*.sh 2>/dev/null
+    find "$HOME/.config/bspwm/rices" -name '*.bash' -exec chmod +x {} + 2>/dev/null
+}
 
-        if cp -R "$source" "$target" 2>> "$ERROR_LOG"; then
-            printf "%s%s %scopied successfully!%s\n" "$BLD" "$CYE$item_name" "$CGR" "$CNC"
-            return 0
-        else
-            log_error "Failed to copy: $item_name"
-            printf "%s%s %scopy failed!%s\n" "$BLD" "$CYE$item_name" "$CRE" "$CNC"
-            return 1
-        fi
-    }
+personalize_configs() {
+    step "Adapting configs to this machine"
 
-    config_source="$HOME/dotfiles/config"
-    for config_dir in "$config_source"/*; do
-        dir_name=$(basename "$config_dir")
-
-        if [ "$dir_name" = "nvim" ] && [ "$try_nvim" != "y" ]; then
-            continue
-        fi
-
-        copy_files "$config_dir" "$HOME/.config/"
-        sleep 0.3
-    done
-
-    # Copy miscellaneous components
-    for item in applications asciiart fonts startup-page bin; do
-        source_path="$HOME/dotfiles/misc/$item"
-        target_path="$HOME/.local/share/"
-        [ "$item" = "bin" ] && target_path="$HOME/.local/"
-
-        copy_files "$source_path" "$target_path"
-        sleep 0.3
-    done
-
-    # Handle Firefox theme
-    if [ "$try_firefox" = "y" ]; then
-        firefox_profile=$(find "$HOME/.mozilla/firefox" -maxdepth 1 -type d -name '*.default-release' 2>/dev/null | head -n1)
-
-        if [ -n "$firefox_profile" ]; then
-            mkdir -p "$firefox_profile/chrome" 2>> "$ERROR_LOG"
-
-            for item in "$HOME/dotfiles/misc/firefox/"*; do
-                if [ -e "$item" ]; then
-                    item_name=$(basename "$item")
-                    target="$firefox_profile"
-
-                    if [ "$item_name" = "chrome" ]; then
-                        for chrome_item in "$item"/*; do
-                            copy_files "$chrome_item" "$firefox_profile/chrome/"
-                        done
-                    else
-                        copy_files "$item" "$target/"
-                    fi
-                fi
+    # 1. Rewrite the original author's hardcoded home directory.
+    if [ "$HOME" != "$ORIGINAL_USER_HOME" ]; then
+        local files
+        files=$(grep -rIl --exclude-dir=__pycache__ "$ORIGINAL_USER_HOME" \
+                "$HOME/.config" "$HOME/.local/bin" "$HOME/.zshrc" 2>/dev/null || true)
+        if [ -n "$files" ]; then
+            printf '%s\n' "$files" | while IFS= read -r f; do
+                sed -i "s|$ORIGINAL_USER_HOME|$HOME|g" "$f"
             done
-
-            # Update settings
-            user_js="$firefox_profile/user.js"
-            startup_cfg="$HOME/.local/share/startup-page/config.js"
-
-            if [ -f "$user_js" ]; then
-                sed "s|/home/z0mbi3|/home/$USER|g" "$user_js" > "$user_js.tmp" && \
-                mv "$user_js.tmp" "$user_js" && \
-                printf "%s%sFirefox config updated!%s\n" "$BLD" "$CGR" "$CNC"
-            fi
-
-            if [ -f "$startup_cfg" ]; then
-                sed "s/name: 'gh0stzk'/name: '$USER'/" "$startup_cfg" > "$startup_cfg.tmp" && \
-                mv "$startup_cfg.tmp" "$startup_cfg" && \
-                printf "%s%sStartup page updated!%s\n" "$BLD" "$CGR" "$CNC"
-            fi
-        else
-            log_error "Firefox profile not found"
-            printf "%s%sFirefox profile not found!%s\n" "$BLD" "$CRE" "$CNC"
+            info "rewrote $ORIGINAL_USER_HOME -> $HOME in $(printf '%s\n' "$files" | wc -l) files"
         fi
     fi
 
-    # Copy remaining files
-    for file in "$HOME/dotfiles/home/.zshrc" "$HOME/dotfiles/home/.gtkrc-2.0" "$HOME/dotfiles/home/.icons"; do
-        copy_files "$file" "$HOME/"
+    # 2. Wallpaper engines that point at files this machine doesn't have -> fall back to the rice's own walls.
+    local cfg engine custom default animated
+    for cfg in "$HOME"/.config/bspwm/rices/*/theme-config.bash; do
+        [ -f "$cfg" ] || continue
+        IFS=$'\t' read -r engine custom default animated < <(
+            bash -c '. "$1" >/dev/null 2>&1; printf "%s\t%s\t%s\t%s\n" "${ENGINE:-Random}" "${CUSTOM_DIR:-/x}" "${DEFAULT_WALL:-/x}" "${ANIMATED_WALL:-/x}"' _ "$cfg"
+        )
+        case "$engine" in
+            CustomDir) [ -d "$custom" ]   || sed -i 's/^ENGINE=.*/ENGINE="Random"/' "$cfg" ;;
+            Default)   [ -f "$default" ]  || sed -i 's/^ENGINE=.*/ENGINE="Random"/' "$cfg" ;;
+            Animated)  [ -f "$animated" ] || sed -i 's/^ENGINE=.*/ENGINE="Random"/' "$cfg" ;;
+        esac
     done
+    info "wallpaper engines checked"
 
-    # Update font cache
-    if fc-cache -rv >/dev/null 2>&1; then
-        printf "\n%s%sFont cache updated successfully!%s\n" "$BLD" "$CGR" "$CNC"
+    # 3. Machine-specific state is regenerated on first login.
+    rm -f "$HOME/.config/bspwm/config/.sys" "$HOME/.config/bspwm/config/.first_run_done"
+
+    # 4. Compositor settings that work in VMs (no GL acceleration, vsync breaks rendering).
+    local picom="$HOME/.config/bspwm/config/picom.conf"
+    if [ "$VIRT" != "none" ] && [ -f "$picom" ]; then
+        sed -i -e 's/^backend = .*/backend = "xrender";/' -e 's/^vsync = .*/vsync = false;/' "$picom"
+        info "picom: xrender backend, vsync off (VM)"
+    fi
+
+    # 5. Firefox theme.
+    if ((INSTALL_FIREFOX)) && command -v firefox >/dev/null 2>&1; then
+        install_firefox_theme
+    fi
+
+    # 6. Fonts, XDG dirs.
+    fc-cache -f >/dev/null 2>&1 && info "font cache rebuilt"
+    command -v xdg-user-dirs-update >/dev/null 2>&1 && xdg-user-dirs-update
+
+    # 7. Pacman hook that refreshes the polybar updates module.
+    if [ -f "$REPO_DIR/misc/polybar-update.hook" ]; then
+        sudo install -Dm644 "$REPO_DIR/misc/polybar-update.hook" /etc/pacman.d/hooks/polybar-update.hook \
+          || warn "Could not install pacman hook"
+    fi
+}
+
+install_firefox_theme() {
+    local profile
+    if [ ! -d "$HOME/.mozilla/firefox" ]; then
+        timeout 10 firefox --headless >/dev/null 2>&1 || true
+        sleep 1
+    fi
+    profile=$(find "$HOME/.mozilla/firefox" -maxdepth 1 -type d -name '*.default-release' 2>/dev/null | head -n1)
+    [ -n "$profile" ] || { warn "Firefox profile not found - theme skipped (start firefox once, then re-run)"; return; }
+
+    backup_path "$profile/chrome"
+    backup_path "$profile/user.js"
+    mkdir -p "$profile/chrome"
+    rsync -a "$REPO_DIR/misc/firefox/chrome/" "$profile/chrome/"
+    sed "s|/home/[^/]*/.local/share/startup-page|$HOME/.local/share/startup-page|g" \
+        "$REPO_DIR/misc/firefox/user.js" > "$profile/user.js"
+    [ -f "$HOME/.local/share/startup-page/config.js" ] && \
+        sed -i "s/name: 'gh0stzk'/name: '$USER'/" "$HOME/.local/share/startup-page/config.js"
+    info "Firefox theme installed"
+}
+
+# ---------------------------------------------------------------------------
+# Session, services, shell
+# ---------------------------------------------------------------------------
+setup_session() {
+    step "Setting up the login session"
+
+    # startx path: always make ~/.xinitrc start bspwm.
+    if [ -f "$HOME/.xinitrc" ] && ! grep -q 'bspwm' "$HOME/.xinitrc"; then
+        backup_path "$HOME/.xinitrc"
+    fi
+    if [ ! -f "$HOME/.xinitrc" ]; then
+        cat > "$HOME/.xinitrc" <<'EOF'
+#!/bin/sh
+# Generated by RiceInstaller - start the bspwm session with `startx`
+[ -f "$HOME/.Xresources" ] && xrdb -merge "$HOME/.Xresources"
+if [ -d /etc/X11/xinit/xinitrc.d ]; then
+    for f in /etc/X11/xinit/xinitrc.d/?*.sh; do [ -x "$f" ] && . "$f"; done
+    unset f
+fi
+exec bspwm
+EOF
+        chmod +x "$HOME/.xinitrc"
+        info "~/.xinitrc starts bspwm"
+    fi
+
+    # Display manager: only add one if the system has none.
+    if systemctl is-enabled display-manager.service >/dev/null 2>&1; then
+        info "Display manager already enabled ($(readlink -f /etc/systemd/system/display-manager.service | xargs basename)) - choose 'bspwm' at login"
+        return 0
+    fi
+    ((INSTALL_DM)) || { info "No display manager - log in on a TTY and run: startx"; return 0; }
+
+    if ask "No display manager found. Install LightDM (graphical login)?" y; then
+        pac -S --needed lightdm lightdm-gtk-greeter \
+          && sudo systemctl enable lightdm.service \
+          && sudo systemctl set-default graphical.target \
+          && info "LightDM enabled - pick the 'bspwm' session at login" \
+          || warn "LightDM setup failed - use startx from a TTY instead"
     else
-        log_error "Failed to update font cache"
+        info "Log in on a TTY and run: startx"
     fi
+}
 
-    # Generate xdg dirs
-    if [ ! -e "$HOME/.config/user-dirs.dirs" ]; then
-        if xdg-user-dirs-update >/dev/null 2>&1; then
-            printf "%s%sXdg dirs generated successfully!%s\n" "$BLD" "$CGR" "$CNC"
-        else
-            log_error "Failed to generate xdg dirs"
-        fi
-    fi
-
-    # Copying polybar-update.hook
-    if [ ! -d /etc/pacman.d/hooks ]; then
-        sudo mkdir -p /etc/pacman.d/hooks
-    fi
-
-    if sudo cp "$HOME/dotfiles/misc/polybar-update.hook" /etc/pacman.d/hooks; then
-        printf "%s%sPacman hook copied successfully!%s\n" "$BLD" "$CGR" "$CNC"
-    else
-        log_error "Failed to copy pacman hook :("
-    fi
-
-    printf "\n%s%sDotfiles installed successfully!%s\n" "$BLD" "$CGR" "$CNC"
-    sleep 3
+network_service_enabled() {
+    local s
+    for s in NetworkManager systemd-networkd dhcpcd connman iwd netctl; do
+        systemctl is-enabled "$s.service" >/dev/null 2>&1 && return 0
+    done
+    return 1
 }
 
 configure_services() {
-    clear
-    logo "Configuring Services"
-    picom_config="$HOME/.config/bspwm/src/config/picom.conf"
-    sleep 2
+    step "Configuring services"
 
-    # MPD Service Management
-    if systemctl is-enabled --quiet mpd.service; then
-        printf "%b\n" "${BLD}${CYE}Disabling global MPD service...${CNC}"
-        if sudo systemctl disable --now mpd.service 2>&1 | tee -a "$ERROR_LOG" >/dev/null; then
-            printf "%b\n" "${BLD}${CGR}Global MPD service disabled successfully${CNC}"
-        else
-            log_error "Failed to disable global MPD service"
-            printf "%b\n\n" "${BLD}${CRE}Failed to disable global MPD service${CNC}"
-        fi
+    # Don't fight an existing network setup (archinstall may use systemd-networkd/iwd).
+    if satisfied networkmanager && ! network_service_enabled; then
+        sudo systemctl enable NetworkManager.service && info "NetworkManager enabled"
     fi
 
-    # User-level MPD Service
-    printf "%b\n" "${BLD}${CYE}Enabling user MPD service...${CNC}"
-    if systemctl --user enable --now mpd.service >> "$ERROR_LOG" 2>&1; then
-        printf "%b\n\n" "${BLD}${CGR}User MPD service activated successfully${CNC}"
-    else
-        log_error "Failed to enable user MPD service"
-        printf "%b\n\n" "${BLD}${CRE}Failed to activate user MPD service${CNC}"
+    if [ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ] && satisfied bluez; then
+        sudo systemctl enable bluetooth.service && info "bluetooth enabled"
     fi
 
-    # User-level ArchUpdates
-    printf "%b\n" "${BLD}${CYE}Enabling user ArchUpdates service...${CNC}"
-    if systemctl --user enable --now ArchUpdates.timer >> "$ERROR_LOG" 2>&1; then
-        printf "%b\n\n" "${BLD}${CGR}User ArchUpdates service activated successfully${CNC}"
-    else
-        log_error "Failed to enable user ArchUpdates service"
-        printf "%b\n\n" "${BLD}${CRE}Failed to activate user ArchUpdates service${CNC}"
+    # MPD runs as a user service.
+    if systemctl is-enabled mpd.service >/dev/null 2>&1; then
+        sudo systemctl disable --now mpd.service
     fi
-
-    # Virtual Machine Detection
-    is_virtual_machine() {
-        systemd-detect-virt --quiet >/dev/null 2>&1
-    }
-
-    # Picom Configuration for VMs
-    if is_virtual_machine; then
-        printf "%b\n" "${BLD}${CYE}Virtual machine detected${CNC}"
-        printf "\n%b\n" "${BLD}${CYE}Adjusting Picom configuration...${CNC}"
-
-        if [ -f "$picom_config" ]; then
-            if sed -i 's/backend = "glx"/backend = "xrender"/' "$picom_config" >> "$ERROR_LOG" 2>&1; then
-                printf "%b\n" "${BLD}${CGR}Picom backend changed to xrender${CNC}"
-            else
-                log_error "Failed to modify Picom configuration"
-                printf "%b\n" "${BLD}${CRE}Failed to adjust Picom settings${CNC}"
-            fi
-        else
-            log_error "Picom configuration file not found"
-            printf "%b\n\n" "${BLD}${CRE}Picom config file missing: ${CYE}${picom_config}${CNC}"
-        fi
-
-        if [ -f "$picom_config" ]; then
-            if sed -i 's/vsync = true/vsync = false/' "$picom_config" >> "$ERROR_LOG" 2>&1; then
-                printf "%b\n\n" "${BLD}${CGR}Picom vSync disabled${CNC}"
-            else
-                log_error "Failed to modify Picom configuration"
-                printf "%b\n\n" "${BLD}${CRE}Failed to adjust Picom settings${CNC}"
-            fi
-        else
-            log_error "Picom configuration file not found"
-            printf "%b\n\n" "${BLD}${CRE}Picom config file missing: ${CYE}${picom_config}${CNC}"
-        fi
+    mkdir -p "$HOME/.config/mpd/playlists"
+    systemctl --user daemon-reload 2>/dev/null
+    systemctl --user enable mpd.service >/dev/null 2>&1 && info "mpd (user) enabled" || warn "Could not enable user mpd service"
+    if [ -f "$HOME/.config/systemd/user/ArchUpdates.timer" ]; then
+        systemctl --user enable ArchUpdates.timer >/dev/null 2>&1 && info "ArchUpdates timer enabled" || warn "Could not enable ArchUpdates.timer"
     fi
-
-    sleep 3
 }
 
 change_default_shell() {
-    clear
-    logo "Changing default shell to zsh"
-    zsh_path=$(command -v zsh)
-    sleep 3
-
-    if [ -z "$zsh_path" ]; then
-        log_error "Zsh binary not found"
-        printf "%b\n\n" "${BLD}${CRE}Zsh is not installed! Cannot change shell${CNC}"
-        return 1
-    fi
-
-    if [ "$SHELL" != "$zsh_path" ]; then
-        printf "%b\n" "${BLD}${CYE}Changing your shell to Zsh...${CNC}"
-
-        if chsh -s "$zsh_path"; then
-            printf "%b\n" "\n${BLD}${CGR}Shell changed successfully!${CNC}"
-        else
-            printf "%b\n\n" "\n${BLD}${CRE}Error changing shell!{CNC}"
-        fi
+    step "Default shell"
+    local zsh_path
+    zsh_path=$(command -v zsh) || { warn "zsh not installed - shell unchanged"; return; }
+    if [ "$(getent passwd "$USER" | cut -d: -f7)" = "$zsh_path" ]; then
+        info "zsh is already your shell"
     else
-        printf "%b\n\n" "${BLD}${CGR}Zsh is already your default shell!${CNC}"
+        sudo chsh -s "$zsh_path" "$USER" && info "shell changed to zsh" || warn "Could not change shell"
     fi
-
-    sleep 3
 }
 
-final_prompt() {
-    clear
-    logo "Installation Complete"
+final_message() {
+    step "Done"
+    if ((${#WARNINGS[@]})); then
+        printf '%s%sCompleted with %d warning(s):%s\n' "$BLD" "$CYE" "${#WARNINGS[@]}" "$CNC"
+        printf '  - %s\n' "${WARNINGS[@]}"
+    else
+        printf '%s%sInstallation completed without problems.%s\n' "$BLD" "$CGR" "$CNC"
+    fi
+    printf '\nBackups: %s\nLog:     %s\n\n' "$BACKUP_DIR" "$LOG_FILE"
+    printf '%sReboot, then log in to the "bspwm" session (or run startx from a TTY).%s\n\n' "$BLD" "$CNC"
 
-    printf "%b\n" "${BLD}${CGR}Installation completed successfully!${CNC}"
-    printf "%b\n\n" "${BLD}${CRE}You ${CBL}MUST ${CRE}restart your system to apply changes${CNC}"
-
-    while :; do
-        printf "%b" "${BLD}${CYE}Reboot now?${CNC} [y/N]: "
-        read -r yn
-        case "$yn" in
-            [Yy]) printf "\n%b\n" "${BLD}${CGR}Initiating reboot...${CNC}"
-                sleep 1
-                sudo reboot
-                break ;;
-            [Nn]|"") printf "\n%b\n\n" "${BLD}${CYE}You really need to reboot bro!!${CNC}"
-                    break ;;
-            *) printf " %b%bError:%b write 'y' or 'n'\n" "${BLD}" "${CRE}" "${CNC}" ;;
-        esac
-    done
+    ((ASSUME_YES)) && return 0
+    if ask "Reboot now?" n; then sudo reboot; fi
 }
 
-# --- Main run --- #
-initial_checks
-welcome
-add_gh0stzk_repo
-add_chaotic_repo
+# ---------------------------------------------------------------------------
+main() {
+    initial_checks
+    welcome
+    sudo_keepalive
+    ask_options
+    prepare_system
+    setup_repos
+    get_dotfiles
+    install_packages
+    install_configs
+    personalize_configs
+    setup_session
+    configure_services
+    change_default_shell
+    final_message
+}
 
-clone_dotfiles
-install_packages
-
-backup_existing_config
-install_dotfiles
-configure_services
-change_default_shell
-final_prompt
+main "$@"

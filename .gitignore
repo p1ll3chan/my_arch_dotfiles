@@ -29,3 +29,11 @@ tokens/
 local/
 tmp/
 temp/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Per-machine bspwm state (regenerated on first login)
+config/bspwm/config/.sys
+config/bspwm/config/.first_run_done
