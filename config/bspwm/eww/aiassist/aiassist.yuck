@@ -33,7 +33,7 @@
 
 (defwidget ai-header []
   (box :class "ai-header" :space-evenly false
-    (label :class "ai-logo" :text "󰚩")
+    (box :class "ai-logo" :valign "center")
     (label :class "ai-title" :text "3-vikr4-man" :hexpand true :xalign 0)
     (eventbox :cursor "pointer"
       (button :class "ai-hbtn ai-eye ${ai.screen ?: true ? 'on' : 'off'}"
@@ -49,7 +49,25 @@
       (button :class "ai-hbtn ai-close" :tooltip "Close" :onclick "AIAssist close" "󰅖"))))
 
 (defwidget ai-presets []
-  (box :class "ai-presets" :spacing 6
+  (box :space-evenly false
+    (box :visible {ai.bot == "mentor"} :hexpand true (ai-mentor-opts))
+    (box :visible {ai.bot != "mentor"} :hexpand true (ai-preset-chips))))
+
+;; Mentor: three switches instead of presets. Right-click RAG / Memory to open the folder / memory file.
+(defwidget ai-mentor-opts []
+  (box :class "ai-presets" :spacing 6 :hexpand true
+    (eventbox :cursor "pointer" :onrightclick "AIAssist opt-open rag"
+      (button :class "ai-chip ai-opt ${ai.mopts.rag ?: true ? 'on' : 'off'}" :tooltip {ai.mopts.rag_tip ?: ""}
+        :onclick "AIAssist opt rag" "󰈙  RAG ${ai.mopts.rag ?: true ? 'on' : 'off'}"))
+    (eventbox :cursor "pointer"
+      (button :class "ai-chip ai-opt ${ai.mopts.web ?: true ? 'on' : 'off'}" :tooltip {ai.mopts.web_tip ?: ""}
+        :onclick "AIAssist opt web" "󰖟  Web search"))
+    (eventbox :cursor "pointer" :onrightclick "AIAssist opt-open memory"
+      (button :class "ai-chip ai-opt ${ai.mopts.memory ?: true ? 'on' : 'off'}" :tooltip {ai.mopts.mem_tip ?: ""}
+        :onclick "AIAssist opt memory" "󰧑  Memory"))))
+
+(defwidget ai-preset-chips []
+  (box :class "ai-presets" :spacing 6 :hexpand true
     (eventbox :cursor "pointer"
       (button :class "ai-chip" :onclick "AIAssist preset 0" {ai.presets[0]}))
     (eventbox :cursor "pointer"
@@ -95,9 +113,9 @@ AIEOF")
           :style {voice.hs}
           (box :class "ai-orb" :halign "center" :valign "center"
             :style {voice.os}))))
-    (label :class "ai-voice-heard" :wrap true :justify "center" :visible {voice.heard != ""}
+    (label :class "ai-voice-heard" :wrap true :wrap-mode "wordchar" :justify "center" :visible {voice.heard != ""}
       :text "“${voice.heard}”")
-    (label :class "ai-voice-cap" :wrap true :justify "center" :text {voice.cap})
+    (label :class "ai-voice-cap" :wrap true :wrap-mode "wordchar" :justify "center" :text {voice.cap})
     (label :class "ai-voice-hint" :justify "center"
       :text {voice.mode == "speaking" ? "Tap the orb to interrupt" : voice.mode == "listening" ? "Speak now · pause to send · tap to finish"
            : voice.mode == "standby" ? "e.g. “Hey Well-Wisher, next song”" : ""})
@@ -117,7 +135,7 @@ AIEOF")
       (scroll :vscroll true :hscroll false :height 110
         (box :orientation "v" :space-evenly false
           (for line in {ai.plan}
-            (label :class "ai-plan-line" :xalign 0 :wrap true :text line))))
+            (label :class "ai-plan-line" :xalign 0 :wrap true :wrap-mode "wordchar" :text line))))
       (box :spacing 8 :halign "end" :space-evenly false
         (eventbox :cursor "pointer"
           (button :class "ai-discard" :onclick "AIAssist discard" "Discard"))
@@ -129,7 +147,7 @@ AIEOF")
     (label :class "ai-welcome-icon ai-${ai.bot}"
       :text {ai.bot == "mentor" ? "󰑴" : ai.bot == "developer" ? "󰅩" : "󰋑"})
     (label :class "ai-welcome-title" :text "Hi, I'm ${ai.name}")
-    (label :class "ai-welcome-text" :wrap true :justify "center"
+    (label :class "ai-welcome-text" :wrap true :wrap-mode "wordchar" :justify "center"
       :text {ai.bot == "mentor" ? "I study your Downloads & Documents, answer from them with sources, open files, the editor and the web (NotebookLM too)."
            : ai.bot == "developer" ? "Your senior developer & mentor: build suggestions, fundamentals, code reviews and optimizations for every task."
            : "I keep track of your pending works, help organize your folders, suggest music and keep you motivated."})))
@@ -143,7 +161,18 @@ AIEOF")
           :halign {m.role == "user" ? "end" : "fill"}
           (label :class "ai-meta" :xalign {m.role == "user" ? 1 : 0}
             :text {m.role == "user" ? "you · ${m.time}" : m.role == "sys" ? "system · ${m.time}" : "${ai.name} · ${m.time}"})
-          (label :class "ai-bubble ${m.role}" :xalign 0 :wrap true :text {m.text}))))))
+          ;; right-click a bubble to copy it; the buttons below copy / select parts
+          (eventbox :onrightclick "AIAssist copy ${m.i}" :tooltip "Right-click to copy"
+            (label :class "ai-bubble ${m.role}" :xalign 0 :wrap true :wrap-mode "wordchar" :markup {m.markup}))
+          (box :class "ai-msg-actions" :space-evenly false :spacing 2 :visible {m.role == "bot"}
+            :halign "start"
+            (eventbox :cursor "pointer"
+              (button :class "ai-act" :tooltip "Copy message" :onclick "AIAssist copy ${m.i}" "󰆏 copy"))
+            (eventbox :cursor "pointer" :visible {m.code}
+              (button :class "ai-act" :tooltip "Copy only the code" :onclick "AIAssist copycode ${m.i}" "󰅩 code"))
+            (eventbox :cursor "pointer"
+              (button :class "ai-act" :tooltip "Open in a window where you can select any part"
+                :onclick "AIAssist select ${m.i}" "󰒉 select"))))))))
 
 (defwidget ai-quote []
   (box :class "ai-term" :orientation "v" :space-evenly false :visible {ai.bot == "wellwisher"}
@@ -155,7 +184,7 @@ AIEOF")
       (eventbox :cursor "pointer"
         (button :class "ai-term-refresh" :tooltip "Another quote" :onclick "AIAssist quote" "󰑐")))
     (label :class "ai-term-cmd" :xalign 0 :text {ai.quote_busy ? "$ fortune --sacred ▌" : "$ fortune --sacred"})
-    (label :class "ai-term-text" :xalign 0 :wrap true :text {ai.quote})))
+    (label :class "ai-term-text" :xalign 0 :wrap true :wrap-mode "wordchar" :text {ai.quote})))
 
 (defwidget ai-music []
   (revealer :reveal {ai.bot == "wellwisher" && ytm.on} :transition "slidedown" :duration "200ms"

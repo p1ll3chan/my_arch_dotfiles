@@ -99,10 +99,10 @@
 
 	(eventbox :cursor "pointer"
 	(button		:class "aiassist-icon"
-				:style "font-family: 'JetBrainsMono Nerd Font'; font-size: 20px; color: #86aaec; margin: 0 0 0.4rem 0;"
+				:style "font-family: 'AIAssist Icon'; font-size: 20px; color: #86aaec; margin: 0 0 0.4rem 0;"
 				:tooltip "3-vikr4-man"
 				:onclick "OpenApps --aiassist"
-				"󰚩"))
+				""))
 
 	(button		:style "background-image: url('images/widget_apps.png');"
 				:class "trayicon"

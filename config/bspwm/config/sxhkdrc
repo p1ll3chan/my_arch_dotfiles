@@ -75,6 +75,10 @@ super + w
 super + alt + a
 	OpenApps --android
 
+# AI Assistant (3-vikr4-man) chat: open / close
+super + a
+	OpenApps --aiassist
+
 # Network Manager
 super + n
 	OpenApps --netmanager

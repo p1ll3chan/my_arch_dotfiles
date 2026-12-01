@@ -80,6 +80,33 @@ def music_playing():
     return r.stdout.strip() == "Playing"
 
 
+def any_music_playing():
+    """YouTube (hidden Brave) or MPD."""
+    if music_playing():
+        return True
+    r = subprocess.run(["mpc", "status"], capture_output=True, text=True)
+    return "[playing]" in r.stdout
+
+
+# A Well-Wisher voice turn that ran one of these and left music playing is not read aloud.
+MUSIC_CMD = re.compile(r"\b(?:YTMusic\s+(?:play|radio|next|prev)|AIAct\s+music-(?:play|toggle))\b")
+
+
+def played_music(bot):
+    """True when this Well-Wisher turn started music and it's playing now: stay quiet."""
+    if bot != "wellwisher":
+        return False
+    with ai.state(write=False) as st:
+        cmds = st["bots"][bot].get("last_cmds") or []
+    if not any(MUSIC_CMD.search(c) for c in cmds):
+        return False
+    for _ in range(6):  # give the player a moment to report "Playing"
+        if any_music_playing():
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def wake_source():
     """A mic that won't knock Bluetooth earbuds out of music mode (None = default mic)."""
     if os.environ.get("AIVOICE_SOURCE"):
@@ -534,6 +561,11 @@ def main():
             orb.emit(heard=text, cap="Thinking…")
             reply = ask(bot, text)
             br.stop()
+            if played_music(bot):  # asked for music: just play it, no spoken reply
+                orb.emit(cap="♪ " + (speakable(reply)[:80] or "Playing"))
+                time.sleep(1.2)
+                orb.emit(cap="")
+                continue
             said = speakable(reply)
             if said:
                 if speak(bot, said) == "stop":

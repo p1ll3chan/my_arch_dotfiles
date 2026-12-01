@@ -12,7 +12,12 @@
 
 // ---- header ----
 .ai-header { margin-bottom: 10px; }
-.ai-logo { color: $blue; font-size: 22px; margin-right: 10px; }
+.ai-logo {
+  min-width: 34px; min-height: 34px; margin-right: 10px; border-radius: 50%;
+  background-color: $bg-alt;
+  background-image: url("aiassist/helmet.png"); background-size: 28px 28px;
+  background-repeat: no-repeat; background-position: center;
+}
 .ai-title { font-weight: bold; font-size: 15px; }
 .ai-hbtn {
   color: $fg; font-size: 15px; padding: 2px 7px; border-radius: 8px; margin-left: 2px;
@@ -39,6 +44,10 @@
   border: 1px solid $black; border-radius: 20px; padding: 4px 6px; font-size: 11px; color: $fg;
   &:hover { border-color: $cyan; color: $cyan; }
 }
+// Mentor switches: lit when on
+.ai-opt.on  { background-color: $blue; border-color: $blue; color: $bg; font-weight: bold;
+              &:hover { background-color: $cyan; border-color: $cyan; color: $bg; } }
+.ai-opt.off { color: $black; border-style: dashed; }
 
 // ---- input ----
 .ai-inputbar {
@@ -76,6 +85,11 @@
   &.user { background-color: $blue; color: $bg; border-radius: 12px 12px 2px 12px; }
   &.bot  { border-radius: 12px 12px 12px 2px; }
   &.sys  { background-color: transparent; border: 1px dashed $black; color: $yellow; font-size: 11px; }
+}
+.ai-msg-actions { margin: 3px 0 0 2px; }
+.ai-act {
+  font-size: 10px; color: $black; padding: 1px 6px; border-radius: 6px;
+  &:hover { color: $blue; background-color: $bg-alt; }
 }
 
 // ---- welcome ----

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Toggle the AI Virtual Mouse (hand-gesture mouse / trackpad).
+#   VirtualMouse            toggle on/off
+#   VirtualMouse --start    start (no-op if running)
+#   VirtualMouse --stop     stop
+#   VirtualMouse --status   print polybar icon (used by the bar module)
+
+APP_DIR="$HOME/.config/bspwm/config/AI-Virtual-Mouse"
+PY="$APP_DIR/.venv/bin/python"
+SCRIPT="$APP_DIR/virtual_mouse.py"
+LOG="${XDG_CACHE_HOME:-$HOME/.cache}/virtual-mouse.log"
+PATTERN="^$PY $SCRIPT"
+
+running() { pgrep -f -- "$PATTERN" >/dev/null; }
+
+start() {
+	running && return
+	mkdir -p "$(dirname "$LOG")"
+	cd "$APP_DIR" || exit 1
+	setsid -f "$PY" "$SCRIPT" --headless >"$LOG" 2>&1 </dev/null
+	notify-send -a "Virtual Mouse" -i input-mouse "Virtual Mouse" "Hand tracking ON"
+}
+
+stop() {
+	pkill -f -- "$PATTERN"
+	notify-send -a "Virtual Mouse" -i input-mouse "Virtual Mouse" "Hand tracking OFF"
+}
+
+case "$1" in
+	--start)  start ;;
+	--stop)   stop ;;
+	--status)
+		# on: filled gesture cursor, off: outlined arrow
+		if running; then echo "󱄧"; else echo "󰆿"; fi ;;
+	*)        if running; then stop; else start; fi ;;
+esac

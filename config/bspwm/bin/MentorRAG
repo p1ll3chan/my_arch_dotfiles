@@ -1,0 +1,943 @@
+#!/bin/sh
+''''exec "$HOME/.local/share/aiassist/rag-venv/bin/python" "$0" "$@" #'''
+# =============================================================
+# MentorRAG - the Mentor bot's document library and memory.
+#
+# Library: ~/Documents/3-vikr4-man's-Thala-rice/ (MENTOR_LIB overrides)
+#   PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, CSV, ODT/ODP/ODS, RTF, TXT/MD,
+#   HTML, EPUB and images. Scanned pages and pictures are OCR'd (RapidOCR,
+#   PaddleOCR models); pictures/graphs are kept as image files to look at.
+# Search: BM25 (bm25s) + BGE-M3 vectors (Qdrant, embedded) -> Reciprocal
+#   Rank Fusion -> bge-reranker-v2-m3. A small service keeps the models
+#   loaded and quits after 20 idle minutes.
+# Memory: <library>/.mentor/memory.md (editable facts about the user)
+#   and search-log.jsonl (every search).
+#
+#   MentorRAG search [-k N] [--json] [--log ORIGIN] [--stdin] <query>
+#   MentorRAG index [--wait] [--force]    (re)index new/changed files
+#   MentorRAG status [--json] | changed   library state / pending changes
+#   MentorRAG memory-search [--json] <q>  facts relevant to a question
+#   MentorRAG memory-add <json-file|->    add facts [{"section","fact"}]
+#   MentorRAG log-search <origin> <query> record a search (e.g. web)
+#   MentorRAG warm | stop | serve         start / stop the model service
+# =============================================================
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+HOME = os.path.expanduser("~")
+LIB = os.path.realpath(os.environ.get("MENTOR_LIB") or os.path.join(HOME, "Documents", "3-vikr4-man's-Thala-rice"))
+DATA = os.path.join(LIB, ".mentor")
+CACHE = os.path.join(HOME, ".cache/aiassist")
+TAG = hashlib.sha1(LIB.encode()).hexdigest()[:8]
+SOCK = os.path.join(CACHE, f"mentorrag-{TAG}.sock")
+LOG = os.path.join(CACHE, f"mentorrag-{TAG}.log")
+HF = os.path.join(HOME, ".local/share/aiassist/hf")
+EMBED_MODEL, RERANK_MODEL = "BAAI/bge-m3", "BAAI/bge-reranker-v2-m3"
+IDLE_EXIT = 20 * 60
+CHUNK_CHARS, OVERLAP = 2400, 300           # about 600 tokens per chunk
+CANDIDATES = 30
+MEMORY_SECTIONS = ["Goals", "Interests", "Academics", "Linux & tools", "Preferences"]
+
+DOC_EXT = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", ".csv", ".tsv", ".txt", ".md", ".markdown", ".rst",
+           ".html", ".htm", ".epub", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+CONVERT = {".doc": "docx", ".odt": "docx", ".rtf": "docx", ".ppt": "pptx", ".odp": "pptx",
+           ".xls": "xlsx", ".ods": "xlsx"}
+IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+
+os.environ.setdefault("HF_HOME", HF)
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")  # models are downloaded once; never call home on start
+
+
+def p(*parts):
+    return os.path.join(DATA, *parts)
+
+
+def jload(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def jsave(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+# ============================================================ library files
+def library_files():
+    out = {}
+    for root, dirs, files in os.walk(LIB):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if name.startswith((".", "~$", ".~lock")):
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if ext in DOC_EXT or ext in CONVERT:
+                full = os.path.join(root, name)
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                out[os.path.relpath(full, LIB)] = (st.st_size, int(st.st_mtime))
+    return out
+
+
+def pending_changes(manifest=None):
+    """(new_or_changed, removed) relative paths, using size+mtime only (fast, no models)."""
+    man = manifest if manifest is not None else jload(p("manifest.json"), {})
+    files = library_files()
+    changed = [r for r, (size, mt) in files.items()
+               if r not in man or man[r].get("size") != size or man[r].get("mtime") != mt]
+    removed = [r for r in man if r not in files]
+    return changed, removed
+
+
+def sha1_file(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+# ============================================================ extraction
+_ocr = None
+
+
+def ocr(img):
+    """Text from an image path or numpy array (RapidOCR = PaddleOCR models on ONNX)."""
+    global _ocr
+    try:
+        if _ocr is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr = RapidOCR()
+        res, _ = _ocr(img)
+    except Exception as e:  # OCR must never break indexing
+        log(f"ocr failed: {e}")
+        return ""
+    if not res:
+        return ""
+    lines = sorted(res, key=lambda r: (round(r[0][0][1] / 12), r[0][0][0]))  # top-to-bottom, left-to-right
+    return "\n".join(r[1] for r in lines if r[2] > 0.5)
+
+
+def save_image(data, rel, tag, ext="png"):
+    os.makedirs(p("images"), exist_ok=True)
+    key = hashlib.sha1(rel.encode()).hexdigest()[:10]
+    path = p("images", f"{key}-{tag}.{ext}")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def big_enough(w, h):
+    return w >= 140 and h >= 100
+
+
+def extract_pdf(path, rel):
+    import fitz
+    units = []
+    doc = fitz.open(path)
+    for pno, page in enumerate(doc, 1):
+        loc = f"p.{pno}"
+        text = page.get_text("text").strip()
+        page_img = None
+        if len(text) < 60:  # scanned page: render and OCR
+            pix = page.get_pixmap(dpi=200)
+            page_img = save_image(pix.tobytes("png"), rel, f"p{pno}")
+            text = ocr(page_img)
+            if text:
+                text = "[scanned page, OCR]\n" + text
+        elif len(page.get_drawings()) > 40:  # vector chart/diagram: keep a picture of the page
+            page_img = save_image(page.get_pixmap(dpi=110).tobytes("png"), rel, f"p{pno}")
+        if text:
+            units.append({"loc": loc, "heading": "", "text": text, "image": page_img})
+        if text.startswith("[scanned page"):
+            continue  # its picture *is* the page: already OCR'd above
+        for i, info in enumerate(page.get_images(full=True)):
+            try:
+                pix = fitz.Pixmap(doc, info[0])
+                if pix.n - pix.alpha >= 4:
+                    pix = fitz.Pixmap(fitz.csRGB, pix)
+                if not big_enough(pix.width, pix.height):
+                    continue
+                img = save_image(pix.tobytes("png"), rel, f"p{pno}-img{i + 1}")
+            except Exception as e:
+                log(f"{rel} p{pno} image {i}: {e}")
+                continue
+            words = ocr(img)
+            units.append({"loc": loc, "heading": "", "image": img,
+                          "text": f"[Picture/graph on page {pno}]" + (f" Text in it: {words}" if words else "")})
+    return units, {"pages": len(doc)}
+
+
+def extract_docx(path, rel):
+    import docx
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    d = docx.Document(path)
+    units, heading, buf = [], "", []
+
+    def flush():
+        if buf:
+            units.append({"loc": heading or "body", "heading": heading, "text": "\n".join(buf)})
+            buf.clear()
+
+    for el in d.element.body.iterchildren():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            par = Paragraph(el, d)
+            t = par.text.strip()
+            style = (par.style.name or "") if par.style is not None else ""
+            if t and (style.startswith("Heading") or style == "Title"):
+                flush()
+                heading = t
+                buf.append(t)
+            elif t:
+                buf.append(t)
+        elif tag == "tbl":
+            rows = []
+            for row in Table(el, d).rows:
+                cells = []
+                for c in row.cells:
+                    ct = c.text.strip().replace("\n", " ")
+                    if not cells or cells[-1] != ct:  # merged cells repeat
+                        cells.append(ct)
+                rows.append(" | ".join(cells))
+            if rows:
+                buf.append("[Table]\n" + "\n".join(rows))
+    flush()
+    n = 0
+    for rel_part in d.part.rels.values():
+        if "image" in rel_part.reltype:
+            try:
+                blob = rel_part.target_part.blob
+                ext = rel_part.target_part.partname.ext or "png"
+            except Exception:
+                continue
+            n += 1
+            img = save_image(blob, rel, f"img{n}", ext)
+            words = ocr(img)
+            units.append({"loc": "picture", "heading": "", "image": img,
+                          "text": "[Picture/graph in the document]" + (f" Text in it: {words}" if words else "")})
+    return units, {}
+
+
+def chart_text(chart):
+    out = []
+    try:
+        if chart.has_title and chart.chart_title.has_text_frame:
+            out.append("Chart: " + chart.chart_title.text_frame.text)
+    except Exception:
+        pass
+    try:
+        cats = [str(c) for c in chart.plots[0].categories]
+        out.append("Categories: " + ", ".join(cats))
+        for plot in chart.plots:
+            for s in plot.series:
+                vals = ", ".join(f"{c}={v}" for c, v in zip(cats, s.values))
+                out.append(f"Series {s.name}: {vals}")
+    except Exception:
+        pass
+    return "\n".join(out)
+
+
+def extract_pptx(path, rel):
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    prs = Presentation(path)
+    units = []
+    for sno, slide in enumerate(prs.slides, 1):
+        loc, texts, title = f"slide {sno}", [], ""
+        try:
+            if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
+                title = slide.shapes.title.text_frame.text.strip()
+        except Exception:
+            pass
+
+        def walk(shapes):
+            for sh in shapes:
+                if sh.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    walk(sh.shapes)
+                    continue
+                if sh.has_text_frame and sh.text_frame.text.strip():
+                    texts.append(sh.text_frame.text.strip())
+                if getattr(sh, "has_table", False) and sh.has_table:
+                    texts.append("[Table]\n" + "\n".join(" | ".join(c.text.strip() for c in r.cells)
+                                                         for r in sh.table.rows))
+                if getattr(sh, "has_chart", False) and sh.has_chart:
+                    ct = chart_text(sh.chart)
+                    if ct:
+                        texts.append("[Graph]\n" + ct)
+                if sh.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                    try:
+                        img = save_image(sh.image.blob, rel, f"s{sno}-{sh.shape_id}", sh.image.ext)
+                    except Exception:
+                        continue
+                    words = ocr(img)
+                    units.append({"loc": loc, "heading": title, "image": img,
+                                  "text": f"[Picture/graph on slide {sno}]" + (f" Text in it: {words}" if words else "")})
+
+        walk(slide.shapes)
+        try:
+            notes = slide.notes_slide.notes_text_frame.text.strip() if slide.has_notes_slide else ""
+        except Exception:
+            notes = ""
+        if notes:
+            texts.append("[Speaker notes]\n" + notes)
+        if texts:
+            units.append({"loc": loc, "heading": title, "text": "\n".join(texts)})
+    return units, {"slides": len(prs.slides)}
+
+
+def table_units(name, rows, loc_prefix):
+    """Rows -> chunks of ~40 rows, each repeating the header so every chunk stands alone."""
+    rows = [[("" if c is None else str(c)).strip() for c in r] for r in rows]
+    rows = [r for r in rows if any(r)]
+    if not rows:
+        return []
+    header, body, units, size = rows[0], rows[1:], [], 40
+    for i in range(0, max(len(body), 1), size):
+        part = body[i:i + size]
+        lines = [" | ".join(header)] + [" | ".join(r) for r in part]
+        units.append({"loc": f"{loc_prefix} rows {i + 2}-{i + 1 + len(part)}", "heading": name,
+                      "text": "\n".join(lines)})
+    return units
+
+
+def extract_xlsx(path, rel):
+    import openpyxl
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    units = []
+    for ws in wb.worksheets:
+        units += table_units(ws.title, ws.iter_rows(values_only=True), f"sheet {ws.title}")
+    wb.close()
+    return units, {}
+
+
+def extract_csv(path, rel):
+    import csv
+    with open(path, newline="", errors="replace") as f:
+        sample = f.read(4096)
+        f.seek(0)
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        except csv.Error:
+            dialect = csv.excel_tab if path.endswith(".tsv") else csv.excel
+        return table_units(os.path.basename(path), list(csv.reader(f, dialect)), "table"), {}
+
+
+def extract_text(path, rel):
+    with open(path, errors="replace") as f:
+        text = f.read()
+    if path.lower().endswith((".html", ".htm")):
+        from bs4 import BeautifulSoup
+        text = BeautifulSoup(text, "html.parser").get_text("\n")
+    units, heading, buf = [], "", []
+    for line in text.splitlines():
+        m = re.match(r"^#{1,6}\s+(.*)", line)
+        if m and any(b.strip() and not b.lstrip().startswith("#") for b in buf):  # not just headings
+            units.append({"loc": heading or "text", "heading": heading, "text": "\n".join(buf)})
+            buf = []
+        if m:
+            heading = m.group(1).strip()
+        buf.append(line)
+    if buf:
+        units.append({"loc": heading or "text", "heading": heading, "text": "\n".join(buf)})
+    return units, {}
+
+
+def extract_epub(path, rel):
+    import fitz
+    doc = fitz.open(path)
+    return [{"loc": f"part {i}", "heading": "", "text": pg.get_text("text")}
+            for i, pg in enumerate(doc, 1) if pg.get_text("text").strip()], {}
+
+
+def extract_image(path, rel):
+    words = ocr(path)
+    return [{"loc": "image", "heading": "", "image": path,
+             "text": "[Picture]" + (f" Text in it: {words}" if words else " (no readable text)")}], {}
+
+
+def convert(path, fmt):
+    """Old/other office formats -> docx/pptx/xlsx with LibreOffice (cached)."""
+    out = p("converted")
+    os.makedirs(out, exist_ok=True)
+    profile = "file://" + os.path.join(CACHE, "lo-mentor")
+    subprocess.run(["soffice", f"-env:UserInstallation={profile}", "--headless", "--convert-to", fmt,
+                    "--outdir", out, path], capture_output=True, timeout=180)
+    res = os.path.join(out, os.path.splitext(os.path.basename(path))[0] + "." + fmt)
+    if not os.path.exists(res):
+        raise RuntimeError("LibreOffice could not convert it")
+    return res
+
+
+def extract(full, rel):
+    ext = os.path.splitext(full)[1].lower()
+    if ext in CONVERT:
+        full, ext = convert(full, CONVERT[ext]), "." + CONVERT[ext]
+    if ext == ".pdf":
+        return extract_pdf(full, rel)
+    if ext == ".docx":
+        return extract_docx(full, rel)
+    if ext == ".pptx":
+        return extract_pptx(full, rel)
+    if ext in (".xlsx", ".xlsm"):
+        return extract_xlsx(full, rel)
+    if ext in (".csv", ".tsv"):
+        return extract_csv(full, rel)
+    if ext == ".epub":
+        return extract_epub(full, rel)
+    if ext in IMG_EXT:
+        return extract_image(full, rel)
+    return extract_text(full, rel)
+
+
+def chunk_units(rel, units):
+    """Split units on paragraph boundaries into ~CHUNK_CHARS pieces with overlap."""
+    chunks = []
+    for u in units:
+        text = re.sub(r"[ \t]+\n", "\n", re.sub(r"\n{3,}", "\n\n", u["text"])).strip()
+        if not text:
+            continue
+        paras, cur = re.split(r"\n\s*\n|\n(?=[•\-\*] )", text), ""
+        pieces = []
+        for para in paras:
+            while len(para) > CHUNK_CHARS:  # one huge paragraph
+                pieces.append((cur + "\n" + para[:CHUNK_CHARS]).strip())
+                cur, para = "", para[CHUNK_CHARS - OVERLAP:]
+            if len(cur) + len(para) > CHUNK_CHARS and cur:
+                pieces.append(cur.strip())
+                cur = cur[-OVERLAP:] + "\n"
+            cur += para + "\n"
+        if cur.strip():
+            pieces.append(cur.strip())
+        for piece in pieces:
+            chunks.append({"file": rel, "loc": u["loc"], "heading": u.get("heading", ""),
+                           "text": piece, "image": u.get("image")})
+    for n, c in enumerate(chunks):
+        c["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{rel}#{n}"))
+    return chunks
+
+
+def embed_text(c):
+    head = f"{os.path.basename(c['file'])} | {c['loc']}" + (f" | {c['heading']}" if c["heading"] else "")
+    return head + "\n" + c["text"]
+
+
+# ============================================================ the model service
+def log(msg):
+    try:
+        with open(LOG, "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+class Engine:
+    def __init__(self):
+        import torch
+        from sentence_transformers import SentenceTransformer
+        from qdrant_client import QdrantClient
+        self.lock = threading.RLock()
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.kw = {"torch_dtype": torch.float16} if self.device == "cuda" else {}
+        t = time.time()
+        self.embedder = SentenceTransformer(EMBED_MODEL, device=self.device, model_kwargs=self.kw)
+        self.embedder.max_seq_length = 1024
+        self._reranker = None  # loaded on the first search (indexing doesn't need it)
+        log(f"embedding model loaded on {self.device} in {time.time() - t:.1f}s")
+        os.makedirs(DATA, exist_ok=True)
+        self.db = QdrantClient(path=p("qdrant"))
+        for name in ("chunks", "memory"):
+            if not self.db.collection_exists(name):
+                from qdrant_client.models import Distance, VectorParams
+                self.db.create_collection(name, vectors_config=VectorParams(size=1024, distance=Distance.COSINE))
+        self.chunks = jload(p("chunks.json"), {})
+        self.bm25, self.bm25_ids = None, []
+        self.load_bm25()
+        self.memory_hash = None
+        self.indexing = False
+        self.progress = ""
+
+    # ---------- helpers
+    @property
+    def reranker(self):
+        if self._reranker is None:
+            from sentence_transformers import CrossEncoder
+            t = time.time()
+            self._reranker = CrossEncoder(RERANK_MODEL, device=self.device, max_length=1024,
+                                          model_kwargs=self.kw)
+            log(f"reranker loaded in {time.time() - t:.1f}s")
+        return self._reranker
+
+    def embed(self, texts, batch=8):
+        with self.lock:
+            return self.embedder.encode(texts, batch_size=batch, normalize_embeddings=True,
+                                        convert_to_numpy=True, show_progress_bar=False)
+
+    def tok(self, texts):
+        import bm25s
+        import Stemmer
+        return bm25s.tokenize(texts, stopwords="en", stemmer=Stemmer.Stemmer("english"), show_progress=False)
+
+    def load_bm25(self):
+        import bm25s
+        try:
+            self.bm25 = bm25s.BM25.load(p("bm25"))
+            self.bm25_ids = jload(p("bm25", "ids.json"), [])
+        except Exception:
+            self.bm25, self.bm25_ids = None, []
+
+    def build_bm25(self):
+        import bm25s
+        ids = list(self.chunks)
+        if not ids:
+            self.bm25, self.bm25_ids = None, []
+            return
+        r = bm25s.BM25()
+        r.index(self.tok([embed_text(self.chunks[i]) for i in ids]), show_progress=False)
+        r.save(p("bm25"))
+        jsave(p("bm25", "ids.json"), ids)
+        self.bm25, self.bm25_ids = r, ids
+
+    def write_status(self, **extra):
+        man = jload(p("manifest.json"), {})
+        st = {"files": len(man), "chunks": len(self.chunks), "indexing": self.indexing,
+              "progress": self.progress, "device": self.device,
+              "errors": {r: m["error"] for r, m in man.items() if m.get("error")},
+              "updated": time.time(), **extra}
+        jsave(p("status.json"), st)
+
+    # ---------- indexing
+    def index(self, force=False):
+        from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue, PointStruct
+        man = jload(p("manifest.json"), {})
+        changed, removed = pending_changes({} if force else man)
+        if force:
+            removed = [r for r in man if r not in library_files()]
+        self.indexing = True
+        done = 0
+        try:
+            for rel in removed + changed:  # drop old chunks of removed/changed files
+                with self.lock:
+                    self.db.delete("chunks", points_selector=FilterSelector(filter=Filter(
+                        must=[FieldCondition(key="file", match=MatchValue(value=rel))])))
+                    for cid in [k for k, v in self.chunks.items() if v["file"] == rel]:
+                        del self.chunks[cid]
+                if rel in removed:
+                    man.pop(rel, None)
+            for rel in changed:
+                done += 1
+                self.progress = f"{done}/{len(changed)} {rel}"
+                self.write_status()
+                full = os.path.join(LIB, rel)
+                st = os.stat(full)
+                entry = {"size": st.st_size, "mtime": int(st.st_mtime), "sha1": sha1_file(full)}
+                t = time.time()
+                try:
+                    units, meta = extract(full, rel)
+                    chunks = chunk_units(rel, units)
+                    if chunks:
+                        vecs = self.embed([embed_text(c) for c in chunks])
+                        with self.lock:
+                            self.db.upsert("chunks", points=[
+                                PointStruct(id=c["id"], vector=v.tolist(),
+                                            payload={"file": rel, "loc": c["loc"]})
+                                for c, v in zip(chunks, vecs)])
+                            for c in chunks:
+                                self.chunks[c["id"]] = c
+                    entry.update(meta, chunks=len(chunks), seconds=round(time.time() - t, 1))
+                    if not chunks:
+                        entry["error"] = "no readable text found"
+                except Exception as e:
+                    entry["error"] = f"{type(e).__name__}: {e}"[:300]
+                    log(f"index {rel}: {entry['error']}")
+                man[rel] = entry
+                jsave(p("manifest.json"), man)
+            with self.lock:
+                jsave(p("chunks.json"), self.chunks)
+                self.build_bm25()
+        finally:
+            self.indexing, self.progress = False, ""
+            self.write_status(last_index=time.time())
+        return {"indexed": len(changed), "removed": len(removed), "chunks": len(self.chunks)}
+
+    # ---------- search
+    def search(self, query, k=6, mode="hybrid"):
+        if not self.chunks:
+            return []
+        qv = self.embed([query])[0]
+        lists = []
+        if mode in ("hybrid", "dense"):
+            with self.lock:
+                hits = self.db.query_points("chunks", query=qv.tolist(), limit=CANDIDATES).points
+            lists.append([str(h.id) for h in hits])
+        if mode in ("hybrid", "bm25") and self.bm25 is not None:
+            try:
+                q = self.tok([query])
+                docs, _scores = self.bm25.retrieve(q, k=min(CANDIDATES, len(self.bm25_ids)), show_progress=False)
+                lists.append([self.bm25_ids[int(d)] for d, s in zip(docs[0], _scores[0]) if s > 0])
+            except Exception as e:  # e.g. every query word unknown to BM25
+                log(f"bm25: {e}")
+        fused = {}
+        for lst in lists:  # Reciprocal Rank Fusion
+            for rank, cid in enumerate(lst):
+                if cid in self.chunks:
+                    fused[cid] = fused.get(cid, 0) + 1 / (60 + rank)
+        cands = sorted(fused, key=fused.get, reverse=True)[:CANDIDATES]
+        if not cands:
+            return []
+        with self.lock:
+            scores = self.reranker.predict([(query, embed_text(self.chunks[c])) for c in cands],
+                                           batch_size=8, show_progress_bar=False)
+        ranked = sorted(zip(cands, scores), key=lambda x: -float(x[1]))[:k]
+        out = []
+        for cid, sc in ranked:
+            c = self.chunks[cid]
+            out.append({"file": c["file"], "path": os.path.join(LIB, c["file"]), "loc": c["loc"],
+                        "heading": c["heading"], "text": c["text"], "image": c.get("image"),
+                        "score": round(float(sc), 3)})
+        return out
+
+    # ---------- memory
+    def memory_facts(self):
+        try:
+            text = open(p("memory.md")).read()
+        except OSError:
+            return []
+        facts, sec = [], ""
+        for line in text.splitlines():
+            if line.startswith("## "):
+                sec = line[3:].strip()
+            elif re.match(r"^\s*[-*]\s+\S", line) and sec:
+                facts.append({"section": sec, "fact": re.sub(r"^\s*[-*]\s+", "", line).strip()})
+        return facts
+
+    def sync_memory(self):
+        from qdrant_client.models import PointStruct
+        facts = self.memory_facts()
+        h = hashlib.sha1(json.dumps(facts).encode()).hexdigest()
+        if h == self.memory_hash:
+            return facts
+        with self.lock:
+            self.db.delete_collection("memory")
+            from qdrant_client.models import Distance, VectorParams
+            self.db.create_collection("memory", vectors_config=VectorParams(size=1024, distance=Distance.COSINE))
+            if facts:
+                vecs = self.embed([f"{f['section']}: {f['fact']}" for f in facts])
+                self.db.upsert("memory", points=[PointStruct(id=i, vector=v.tolist(), payload=f)
+                                                 for i, (f, v) in enumerate(zip(facts, vecs))])
+        self.memory_hash = h
+        return facts
+
+    def memory_search(self, query, k=10):
+        facts = self.sync_memory()
+        if len(facts) <= 25:
+            chosen = facts  # small profile: always all of it
+        else:
+            qv = self.embed([query])[0]
+            with self.lock:
+                hits = self.db.query_points("memory", query=qv.tolist(), limit=k).points
+            chosen = [h.payload for h in hits if h.score > 0.35]
+        recent = []
+        try:
+            with open(p("search-log.jsonl")) as f:
+                for line in f.readlines()[-8:]:
+                    e = json.loads(line)
+                    recent.append(f"{e['time'][:10]} ({e['origin']}): {e['query']}")
+        except (OSError, ValueError, KeyError):
+            pass
+        return {"facts": chosen, "recent_searches": recent}
+
+    def memory_add(self, items):
+        facts = self.sync_memory()
+        new = [i for i in items if isinstance(i, dict) and str(i.get("fact", "")).strip()]
+        if not new:
+            return {"added": 0}
+        added = []
+        if facts:
+            import numpy as np
+            old = self.embed([f["fact"] for f in facts])
+            cand = self.embed([i["fact"] for i in new])
+            for item, v in zip(new, cand):
+                if float(np.max(old @ v)) < 0.88:  # not a near-duplicate
+                    added.append(item)
+        else:
+            added = new
+        if added:
+            ensure_memory_file()
+            lines = open(p("memory.md")).read().rstrip("\n").split("\n")
+            for item in added:
+                sec = item.get("section") if item.get("section") in MEMORY_SECTIONS else "Preferences"
+                fact = re.sub(r"\s+", " ", str(item["fact"])).strip()
+                try:
+                    i = lines.index(f"## {sec}")
+                except ValueError:
+                    lines += ["", f"## {sec}"]
+                    i = len(lines) - 1
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("## "):
+                    j += 1
+                while j > i + 1 and not lines[j - 1].strip():
+                    j -= 1
+                lines.insert(j, f"- {fact}")
+            with open(p("memory.md"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+        return {"added": len(added), "skipped": len(new) - len(added)}
+
+
+def ensure_memory_file():
+    os.makedirs(DATA, exist_ok=True)
+    if not os.path.exists(p("memory.md")):
+        with open(p("memory.md"), "w") as f:
+            f.write("# Mentor memory\n\nWhat Mentor knows about you. Edit freely: one fact per line, "
+                    "under a heading. Mentor reads this before answering (when Memory is on).\n\n"
+                    + "".join(f"## {s}\n\n" for s in MEMORY_SECTIONS))
+
+
+def log_search(origin, query, sources=()):
+    os.makedirs(DATA, exist_ok=True)
+    with open(p("search-log.jsonl"), "a") as f:
+        f.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "origin": origin,
+                            "query": query[:300], "sources": list(sources)[:6]}, ensure_ascii=False) + "\n")
+
+
+def serve():
+    import fcntl
+    import socketserver
+    os.makedirs(CACHE, exist_ok=True)
+    lock = open(SOCK + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0  # another service is already starting/running
+    if os.path.exists(SOCK):
+        os.remove(SOCK)
+    engine = Engine()
+    engine.write_status()
+    last = [time.time()]
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            last[0] = time.time()
+            try:
+                req = json.loads(self.rfile.readline())
+                cmd = req.get("cmd")
+                if cmd == "ping":
+                    res = {"ok": True, "device": engine.device}
+                elif cmd == "search":
+                    res = {"results": engine.search(req["query"], req.get("k", 6), req.get("mode", "hybrid"))}
+                    if req.get("log"):
+                        log_search(req["log"], req["query"],
+                                   [f"{r['file']} {r['loc']}" for r in res["results"]])
+                elif cmd == "index":
+                    if engine.indexing:
+                        res = {"status": "already indexing", "progress": engine.progress}
+                    elif req.get("wait"):
+                        res = engine.index(req.get("force", False))
+                    else:
+                        threading.Thread(target=engine.index, args=(req.get("force", False),),
+                                         daemon=True).start()
+                        res = {"status": "started"}
+                elif cmd == "memory-search":
+                    res = engine.memory_search(req["query"])
+                elif cmd == "memory-add":
+                    res = engine.memory_add(req["items"])
+                elif cmd == "stop":
+                    res = {"ok": True}
+                    threading.Thread(target=server.shutdown, daemon=True).start()
+                else:
+                    res = {"error": f"unknown command {cmd}"}
+            except Exception as e:
+                log(f"request failed: {type(e).__name__}: {e}")
+                res = {"error": f"{type(e).__name__}: {e}"}
+            last[0] = time.time()
+            self.wfile.write((json.dumps(res, ensure_ascii=False) + "\n").encode())
+
+    server = socketserver.ThreadingUnixStreamServer(SOCK, Handler)
+    server.daemon_threads = True
+
+    def idle_watch():
+        while True:
+            time.sleep(30)
+            if not engine.indexing and time.time() - last[0] > IDLE_EXIT:
+                log("idle: stopping")
+                server.shutdown()
+                return
+
+    threading.Thread(target=idle_watch, daemon=True).start()
+    log(f"serving {LIB}")
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        try:
+            os.remove(SOCK)
+        except OSError:
+            pass
+    return 0
+
+
+# ============================================================ client
+def call(req, start=True, timeout=600):
+    for attempt in range(2):
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(timeout)
+            s.connect(SOCK)
+            s.sendall((json.dumps(req) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                part = s.recv(1 << 16)
+                if not part:
+                    break
+                buf += part
+            s.close()
+            return json.loads(buf)
+        except (OSError, ValueError):
+            if not start or attempt:
+                raise
+            if os.path.exists(SOCK) and not os.path.exists(SOCK + ".lock"):
+                os.remove(SOCK)
+            try:  # a socket left by a crashed service
+                import fcntl
+                with open(SOCK + ".lock", "a") as lk:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if os.path.exists(SOCK):
+                        os.remove(SOCK)
+            except OSError:
+                pass  # the service holds the lock: it is starting up
+            spawn()
+            for _ in range(240):  # the socket appears once the models are loaded (~10-40 s)
+                time.sleep(0.5)
+                if os.path.exists(SOCK):
+                    break
+    raise OSError("MentorRAG service did not start; see " + LOG)
+
+
+def spawn():
+    os.makedirs(CACHE, exist_ok=True)
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve"], stdin=subprocess.DEVNULL,
+                     stdout=open(LOG, "a"), stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def fmt_results(res):
+    if not res:
+        return "No matching passages in the library."
+    out = []
+    for i, r in enumerate(res, 1):
+        head = f"[{i}] {r['file']} {r['loc']}" + (f" — {r['heading']}" if r["heading"] else "")
+        out.append(f"{head} (relevance {r['score']})\n{r['text'][:1500]}"
+                   + (f"\n(picture: {r['image']})" if r.get("image") else ""))
+    return "\n\n".join(out)
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(open(__file__).read().split("# ====")[1])
+        return 0
+    cmd, rest = a[0], a[1:]
+    flags = {x for x in rest if x.startswith("--")}
+
+    def opt(name, default=None):
+        if name in rest:
+            i = rest.index(name)
+            if i + 1 < len(rest):
+                return rest[i + 1]
+        return default
+
+    words = [x for i, x in enumerate(rest)
+             if not x.startswith("--") and not (i and rest[i - 1] in ("-k", "--log", "--mode"))
+             and x != "-k"]
+    if cmd == "serve":
+        return serve()
+    if cmd == "warm":
+        call({"cmd": "ping"})
+        return 0
+    if cmd == "stop":
+        try:
+            call({"cmd": "stop"}, start=False, timeout=10)
+        except OSError:
+            pass
+        return 0
+    if "--stdin" in flags:  # query on stdin: safe for any text, even text starting with "-"
+        words = [sys.stdin.read()]
+    if cmd == "search":
+        q = " ".join(words).strip()
+        if not q:
+            print("Need a query")
+            return 1
+        res = call({"cmd": "search", "query": q, "k": int(opt("-k", 6)), "mode": opt("--mode", "hybrid"),
+                    "log": "" if os.environ.get("MENTOR_NOLOG") else opt("--log", "bot")})
+        if "error" in res:
+            print("Search failed: " + res["error"])
+            return 1
+        print(json.dumps(res["results"], ensure_ascii=False) if "--json" in flags else fmt_results(res["results"]))
+        return 0
+    if cmd == "index":
+        res = call({"cmd": "index", "wait": "--wait" in flags, "force": "--force" in flags}, timeout=7200)
+        print(json.dumps(res))
+        return 0
+    if cmd == "changed":
+        ch, rm = pending_changes()
+        print(json.dumps({"changed": ch, "removed": rm}))
+        return 0
+    if cmd == "status":
+        st = jload(p("status.json"), {})
+        ch, rm = pending_changes()
+        st.update(pending=len(ch) + len(rm), library=LIB, service=os.path.exists(SOCK))
+        if "--json" in flags:
+            print(json.dumps(st))
+        else:
+            print(f"Library: {LIB}\nFiles: {st.get('files', 0)}  Chunks: {st.get('chunks', 0)}  "
+                  f"Pending: {st['pending']}  Indexing: {st.get('indexing', False)} {st.get('progress', '')}\n"
+                  f"Service: {'running' if st['service'] else 'stopped'} ({st.get('device', '?')})")
+            for f, e in (st.get("errors") or {}).items():
+                print(f"  ! {f}: {e}")
+        return 0
+    if cmd == "memory-search":
+        res = call({"cmd": "memory-search", "query": " ".join(words)})
+        if "--json" in flags:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            for f in res.get("facts", []):
+                print(f"- [{f['section']}] {f['fact']}")
+            for r in res.get("recent_searches", []):
+                print(f"  searched {r}")
+        return 0
+    if cmd == "memory-add":
+        src = words[0] if words else "-"
+        items = json.load(sys.stdin if src == "-" else open(src))
+        print(json.dumps(call({"cmd": "memory-add", "items": items})))
+        return 0
+    if cmd == "log-search" and len(words) >= 2:
+        if not os.environ.get("MENTOR_NOLOG"):
+            log_search(words[0], " ".join(words[1:]))
+        return 0
+    if cmd == "memory-init":
+        ensure_memory_file()
+        print(p("memory.md"))
+        return 0
+    print("Unknown command; run MentorRAG without arguments for help")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,7 +11,11 @@
 #   AIAssist stop | clear      stop the running reply | new conversation
 #   AIAssist apply | discard   apply / discard the proposed file plan
 #   AIAssist quote             refresh the Well-Wisher wisdom quote
-#   AIAssist copy              copy the last reply to the clipboard
+#   AIAssist opt <rag|web|memory>       toggle a Mentor option
+#   AIAssist opt-open <rag|memory>      open Mentor's library folder / memory file
+#   AIAssist copy [n]          copy the last reply (or message n) to the clipboard
+#   AIAssist copycode <n>      copy the code blocks of message n
+#   AIAssist select <n>        open message n in a window where any part can be selected
 #   AIAssist listen            JSON state stream for eww (deflisten)
 # =============================================================
 
@@ -43,7 +47,13 @@ WINDOW = "aichat"
 
 # ---- Provider & models: edit config/aiassist/provider.env (not here) ----
 PROVIDER_FILE = os.path.join(CONF, "provider.env")
-MODEL_DEFAULTS = {"mentor": "sonnet", "wellwisher": "sonnet", "developer": "opus", "quote": "haiku"}
+MODEL_DEFAULTS = {"mentor": "sonnet", "wellwisher": "sonnet", "developer": "opus", "quote": "haiku",
+                  "memory": "haiku"}
+
+# ---- Mentor's library (RAG) and memory: see bin/MentorRAG ----
+LIBRARY = os.environ.get("MENTOR_LIB") or os.path.join(HOME, "Documents", "3-vikr4-man's-Thala-rice")
+MENTOR_RAG = os.path.join(BSPDIR, "bin/MentorRAG")
+MENTOR_OPTS = {"rag": True, "web": True, "memory": True}
 MAX_SECONDS = 900          # hard limit for one reply
 KEEP_MESSAGES = 60         # history kept per bot (display only, the session keeps the rest)
 
@@ -242,11 +252,15 @@ def clean(text):
     """Make markdown readable in a plain GTK label."""
     text = re.sub(r"```aiplan.*?```", "📋 I proposed a file plan — review it below.", text, flags=re.S)
     text = text.replace("---CHAT---", "┈┈ details ┈┈")
-    out = []
+    out, in_code = [], False
     for line in text.splitlines():
         s = line
         if s.strip().startswith("```"):
+            in_code = not in_code
             out.append("┈┈┈┈┈┈┈┈┈┈┈┈")
+            continue
+        if in_code:  # keep code exactly as written
+            out.append(s)
             continue
         s = re.sub(r"^\s{0,3}#{1,6}\s*", "▍", s)
         s = re.sub(r"^(\s*)[-*]\s+\[ \]\s+", r"\1☐ ", s)
@@ -257,6 +271,65 @@ def clean(text):
         s = re.sub(r"`([^`]+)`", r"\1", s)
         out.append(s)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def theme_colors():
+    c = {"fg": "#CDD6F4", "yellow": "#F9E2AF", "cyan": "#94E2D5", "blue": "#89B4FA",
+         "red": "#F38BA8", "green": "#A6E3A1", "magenta": "#F5C2E7", "black": "#585B70"}
+    try:
+        with open(os.path.join(EWW_DIR, "colors.scss")) as f:
+            for k, v in re.findall(r"\$([\w-]+):\s*(#[0-9a-fA-F]{6})", f.read()):
+                c[k] = v
+    except OSError:
+        pass
+    return c
+
+
+def markup(text, role="bot"):
+    """Pango markup for a chat bubble: **key points** in the theme's yellow, `code / paths`
+    in cyan monospace, headings in blue, code blocks in monospace. Everything else escaped."""
+    import html
+    esc = lambda t: html.escape(t, quote=False)
+    if role != "bot":
+        return esc(text)
+    c = theme_colors()
+    text = re.sub(r"```aiplan.*?```", "📋 I proposed a file plan — review it below.", text, flags=re.S)
+    text = text.replace("---CHAT---", "┈┈ details ┈┈")
+    key = lambda t: f"<span foreground='{c['yellow']}' weight='bold'>{t}</span>"
+    code = lambda t: f"<span font_family='monospace' foreground='{c['cyan']}'>{t}</span>"
+    out, in_code = [], False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            out.append(f"<span foreground='{c['black']}'>┈┈┈┈┈┈┈┈┈┈┈┈</span>")
+            continue
+        if in_code:
+            out.append(code(esc(line)))
+            continue
+        s = esc(line)
+        heading = re.match(r"^\s{0,3}#{1,6}\s*(.*)$", s)
+        if heading:
+            out.append(f"<span foreground='{c['blue']}' weight='bold'>▍{heading.group(1).replace('**', '')}</span>")
+            continue
+        s = re.sub(r"^(\s*)[-*]\s+\[ \]\s+", r"\1☐ ", s)
+        s = re.sub(r"^(\s*)[-*]\s+\[x\]\s+", r"\1☑ ", s, flags=re.I)
+        s = re.sub(r"^(\s*)[-*]\s+", lambda m: m.group(1) + f"<span foreground='{c['blue']}'>•</span> ", s)
+        # protect inline code first so ** inside it stays literal
+        codes = []
+        s = re.sub(r"`([^`]+)`", lambda m: codes.append(m.group(1)) or f"\x00{len(codes) - 1}\x00", s)
+        s = re.sub(r"\*\*(.+?)\*\*", lambda m: key(m.group(1)), s)
+        s = re.sub(r"(?<![\w*])__(.+?)__(?!\w)", lambda m: key(m.group(1)), s)
+        s = re.sub(r"\x00(\d+)\x00", lambda m: code(codes[int(m.group(1))]), s)
+        # [text](https://site/long/path) -> underlined text + dim (site); long URLs widen the window
+        s = re.sub(r"\[([^\]]+)\]\((https?://([^/)\s]+)[^)\s]*)\)",
+                   lambda m: f"<u>{m.group(1)}</u> <span foreground='{c['black']}'>({m.group(3).removeprefix('www.')})</span>", s)
+        out.append(s)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def code_blocks(text):
+    return "\n\n".join(b.strip("\n") for b in re.findall(r"```[^\n]*\n(.*?)```", text, flags=re.S)
+                       if not b.lstrip().startswith("[{"))
 
 
 def plan_lines(plan):
@@ -275,8 +348,9 @@ def plan_lines(plan):
 def view(st):
     bot = st["bot"]
     b = st["bots"][bot]
-    msgs = [{"role": m["role"], "text": clean(m["text"]) if m["role"] == "bot" else m["text"],
-             "time": m["time"]} for m in b["messages"]][::-1]  # newest first
+    msgs = [{"i": i, "role": m["role"], "markup": markup(m["text"], m["role"]),
+             "code": m["role"] == "bot" and "```" in m["text"] and bool(code_blocks(m["text"])),
+             "time": m["time"]} for i, m in enumerate(b["messages"])][::-1]  # newest first
     return {
         "bot": bot,
         "name": BOTS[bot]["name"],
@@ -289,6 +363,7 @@ def view(st):
         "quote": st.get("quote", ""),
         "quote_busy": st.get("quote_busy", False),
         "presets": PRESET_LABELS[bot],
+        "mopts": mentor_view(st),
         "tabs": {k: st["bots"][k]["busy"] for k in BOTS},
         "screen": st.get("screen", True),
     }
@@ -339,6 +414,10 @@ def cmd_bot(name):
         st["bot"] = name
     if name == "wellwisher":
         cmd_quote()
+    if name == "mentor":
+        with state(write=False) as st:
+            if mentor_opts(st)["rag"] or mentor_opts(st)["memory"]:
+                rag_bg("warm")  # load the search models before the first question
 
 
 # --------------------------------------------------------------------------- chat
@@ -510,7 +589,12 @@ def system_prompt(bot):
     ctx = (f"\n\n## Context\n- Today: {datetime.now():%A, %d %B %Y, %H:%M}\n- Home: {HOME}\n"
            f"- User's desktop: bspwm on Manjaro, browser firefox (YouTube music plays in a hidden Brave via YTMusic), editor geany, file manager thunar, music MPD/ncmpcpp.\n"
            f"- Folders you may read: {', '.join(short(d) for d in dict.fromkeys(BOTS[bot]['dirs'] + aishell.writable_dirs()))}\n"
-           "- Reply in plain text suited for a small chat bubble.\n\n"
+           "- Reply in plain text suited for a small chat bubble.\n"
+           "- Highlighting: the chat shows **double-asterisk** text in a bright colour and `backticks` in a "
+           "code colour, so the user can skim. In every reply, wrap the 2-6 most important words or short "
+           "phrases (the answer itself, key terms, names, numbers, dates, warnings, actions to take) in "
+           "**...**, and put commands, file paths, code and keys in `...`. Highlight only what matters; "
+           "never whole sentences. Do this in chat replies only, not inside files you write.\n\n"
            "## Seeing the user's screen\n"
            "Messages may start with a [Screen context] block: the window the user is working in (app + title), "
            "a screenshot path of that window, other open windows, and text they just highlighted. The user will "
@@ -544,6 +628,85 @@ def extract_plan(text, bot):
         return None
 
 
+def mentor_opts(st):
+    return {**MENTOR_OPTS, **(st.get("mentor_opts") or {})}
+
+
+def rag(*args, stdin=None, timeout=240, env=None):
+    """Run bin/MentorRAG; '' on any failure (the chat must never break because of it)."""
+    try:
+        r = subprocess.run([MENTOR_RAG, *args], input=stdin, capture_output=True, text=True,
+                           timeout=timeout, env=env)
+        return r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def rag_bg(*args):
+    try:
+        subprocess.Popen([MENTOR_RAG, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def library_status():
+    try:
+        with open(os.path.join(LIBRARY, ".mentor", "status.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def mentor_context(text, opts):
+    """Library passages and memory for this question, as prompt blocks."""
+    blocks = []
+    lib = short(LIBRARY)
+    if opts["memory"]:
+        with state() as st:
+            st["bots"]["mentor"]["status"] = "🧠 Remembering…"
+        try:
+            mem = json.loads(rag("memory-search", "--json", "--stdin", stdin=text) or "{}")
+        except ValueError:
+            mem = {}
+        lines = [f"- [{f['section']}] {f['fact']}" for f in mem.get("facts", [])]
+        if mem.get("recent_searches"):
+            lines.append("Recent searches: " + " | ".join(mem["recent_searches"][-5:]))
+        if lines:
+            blocks.append(f"[Memory: what you know about the user ({lib}/.mentor/memory.md). Use it to tailor "
+                          "the answer to their goals and level; don't recite it.]\n" + "\n".join(lines))
+    if opts["rag"]:
+        with state() as st:
+            st["bots"]["mentor"]["status"] = "📚 Searching your library…"
+        try:
+            ch = json.loads(rag("changed", timeout=30) or "{}")
+        except ValueError:
+            ch = {}
+        pending = len(ch.get("changed", [])) + len(ch.get("removed", []))
+        if pending and not library_status().get("indexing"):
+            rag_bg("index")  # new/changed documents: index them in the background
+        env = None if opts["memory"] else {**os.environ, "MENTOR_NOLOG": "1"}
+        try:
+            res = json.loads(rag("search", "--json", "--log", "auto", "-k", "6", "--stdin",
+                                 stdin=text, env=env) or "[]")
+        except ValueError:
+            res = []
+        res = [r for r in res if r.get("score", 0) >= 0.05]
+        note = f" ({pending} file(s) are still being indexed and are not searchable yet.)" if pending else ""
+        if res:
+            parts = []
+            for i, r in enumerate(res, 1):
+                head = f"[{i}] {r['file']} {r['loc']}" + (f" — {r['heading']}" if r.get("heading") else "")
+                parts.append(f"{head} (relevance {r['score']})\n{r['text'][:1500]}"
+                             + (f"\n(picture: {r['image']})" if r.get("image") else ""))
+            blocks.append(f"[Library results from {lib} for this question. Cite as [file loc].{note}]\n"
+                          + "\n\n".join(parts))
+        else:
+            n = library_status().get("files", 0)
+            blocks.append(f"[Library ({lib}, {n} file(s)): nothing relevant found for this question.{note}]")
+    return blocks
+
+
 def cmd_run(bot, text, voice=False):
     cfg = BOTS[bot]
     workdir = os.path.join(DATA, bot)
@@ -571,22 +734,39 @@ def cmd_run(bot, text, voice=False):
                  "code, emoji or URLs. If code, steps or links are useful, still say the short spoken "
                  "answer first, then write a line '---CHAT---' and put the details after it (shown in "
                  "the chat, not spoken). The text was transcribed by speech recognition, so allow for "
-                 "small mishearings. While YouTube music is playing, the voice chat doesn't keep listening (so the music "
+                 "small mishearings. MUSIC BY VOICE (Well-Wisher): when the user asks to play or search for a song/music, just play the best match (treat 'search' as 'play'; don't ask which one, and don't ask before replacing what's playing). Your reply won't be spoken when the music starts, so keep it to one short chat line like 'Playing <title>'. While YouTube music is playing, the voice chat doesn't keep listening (so the music "
                  "isn't interrupted): the user wakes Mentor or Well-Wisher again by saying \"Hey Mentor\" / "
                  "\"Hey Well-Wisher\", so after starting music suggest that, e.g. 'say Hey Well-Wisher, next'.]")
-    prompt = "\n\n".join(x for x in (note, ctx, vnote, "User: " + text if (ctx or vnote) else text) if x)
+    mblocks, mopts = [], None
+    tools, allow = cfg["tools"], list(cfg["allow"])
+    if bot == "mentor":
+        with state(write=False) as st:
+            mopts = mentor_opts(st)
+        mblocks = [f"[Mentor settings: library RAG {'on' if mopts['rag'] else 'OFF'} · web search "
+                   f"{'on' if mopts['web'] else 'OFF'} · memory {'on' if mopts['memory'] else 'OFF'}]"]
+        mblocks += mentor_context(text, mopts)
+        tools = "Read,Glob,Grep,Bash,Edit,Write" + (",WebSearch,WebFetch" if mopts["web"] else "")
+        allow = [a for a in allow if mopts["web"] or a not in ("WebSearch", "WebFetch")]
+        if mopts["rag"]:
+            allow += ["Bash(MentorRAG search:*)", "Bash(MentorRAG status:*)"]
+    prompt = "\n\n".join(x for x in (note, ctx, *mblocks, vnote,
+                                      "User: " + text if (ctx or vnote or mblocks) else text) if x)
 
     args = [claude_bin(), "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--model", provider()[1][bot], "--system-prompt", system_prompt(bot),
-            "--tools", cfg["tools"], "--allowedTools", *cfg["allow"], *write_rules(),
+            "--tools", tools, "--allowedTools", *allow, *write_rules(),
             "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
-            "--add-dir", *dict.fromkeys(cfg["dirs"] + aishell.writable_dirs())]
+            "--add-dir", *dict.fromkeys(cfg["dirs"] + aishell.writable_dirs()
+                                         + ([LIBRARY] if bot == "mentor" and os.path.isdir(LIBRARY) else []))]
     if session:
         args += ["--resume", session]
 
     env = claude_env()
+    if mopts and not mopts["memory"]:
+        env["MENTOR_NOLOG"] = "1"  # memory off: searches aren't recorded either
 
     result, new_session, err, denied = None, session, None, []
+    cmds = []  # shell commands the bot ran this turn (AIVoice reads them)
     try:
         proc = subprocess.Popen(args, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -604,6 +784,10 @@ def cmd_run(bot, text, voice=False):
             if ev.get("type") == "assistant":
                 for c in ev.get("message", {}).get("content", []):
                     if c.get("type") == "tool_use":
+                        if c.get("name") == "Bash":
+                            cmds.append(str((c.get("input") or {}).get("command", "")))
+                        if c.get("name") == "WebSearch" and mopts and mopts["memory"]:
+                            rag_bg("log-search", "web", str((c.get("input") or {}).get("query", "")))
                         with state() as st:
                             st["bots"][bot]["status"] = describe_tool(c.get("name", ""), c.get("input") or {})
                     elif c.get("type") == "text" and c.get("text", "").strip():
@@ -626,6 +810,12 @@ def cmd_run(bot, text, voice=False):
             b["session"] = None  # stale session: start fresh next time
         else:
             b["session"] = new_session
+        b["last_cmds"] = cmds[-20:]
+        if mopts and mopts["memory"] and result:
+            job = os.path.join(CACHE, f"memjob-{os.getpid()}.json")
+            with open(job, "w") as f:
+                json.dump({"user": text, "reply": result}, f)
+            spawn("_memory", job)  # learn lasting facts about the user, after the reply
         if result:
             add_msg(st, bot, "bot", result)
             plan = extract_plan(result, bot)
@@ -659,12 +849,52 @@ def cmd_clear():
         b["messages"], b["session"], b["plan"], b["note"] = [], None, None, ""
 
 
-def cmd_copy():
+def _message(n=None):
+    """Message n of the open bot (None = last reply) as (plain text, raw text, bot name)."""
     with state(write=False) as st:
-        msgs = [m for m in st["bots"][st["bot"]]["messages"] if m["role"] == "bot"]
-    if msgs:
-        subprocess.run(["xclip", "-selection", "clipboard"], input=msgs[-1]["text"], text=True)
-        subprocess.run(["dunstify", "-a", "AIAssist", "-t", "1500", "Copied last reply"])
+        msgs = st["bots"][st["bot"]]["messages"]
+        name = BOTS[st["bot"]]["name"]
+    if n is None:
+        bots = [m for m in msgs if m["role"] == "bot"]
+        m = bots[-1] if bots else None
+    else:
+        try:
+            m = msgs[int(n)]
+        except (ValueError, IndexError):
+            m = None
+    if not m:
+        return None, None, name
+    plain = clean(m["text"]) if m["role"] == "bot" else m["text"]
+    plain = plain.replace("📋 I proposed a file plan — review it below.", "")
+    return plain.strip(), m["text"], name
+
+
+def _to_clipboard(text, note):
+    subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.run(["dunstify", "-a", "AIAssist", "-i", os.path.join(CONF, "icon/helmet-64.png"),
+                    "-t", "1500", note])
+
+
+def cmd_copy(n=None):
+    plain, _, _ = _message(n)
+    if plain:
+        _to_clipboard(plain, "Copied message" if n is not None else "Copied last reply")
+
+
+def cmd_copycode(n):
+    _, raw, _ = _message(n)
+    code = code_blocks(raw or "")
+    if code:
+        _to_clipboard(code, "Copied code")
+
+
+def cmd_select(n):
+    plain, _, name = _message(n)
+    if plain:
+        subprocess.Popen([os.path.join(BSPDIR, "bin/AISelect"), name], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, text=True).communicate(plain)
 
 
 # --------------------------------------------------------------------------- file plans
@@ -786,6 +1016,100 @@ def cmd_quote_worker():
         st["quote_busy"] = False
 
 
+# --------------------------------------------------------------------------- Mentor memory & options
+MEMORY_PROMPT = """You keep a short profile of a user for their study mentor (an AI tutor on their Linux desktop).
+Read the exchange below and extract only NEW, LASTING facts about the USER themselves:
+- Goals (what they are working towards), Interests (topics they care about),
+- Academics (course, semester, subjects, exams, level, deadlines),
+- Linux & tools (their distro, window manager, editor, tools and setup preferences),
+- Preferences (how they like explanations: depth, examples, language, format).
+Rules: skip one-off questions and facts about the topic itself; skip anything already in the profile;
+never store passwords, keys, health, money or other sensitive details; at most 4 facts; each fact is one
+short sentence about the user. Output ONLY a JSON array like
+[{{"section": "Academics", "fact": "Studies Operating Systems in semester 5"}}] or [] when nothing is new.
+
+Current profile:
+{profile}
+
+Exchange:
+USER: {user}
+MENTOR: {reply}"""
+
+
+def cmd_memory_worker(job):
+    try:
+        with open(job) as f:
+            data = json.load(f)
+        os.remove(job)
+    except (OSError, ValueError):
+        return
+    try:
+        with open(os.path.join(LIBRARY, ".mentor", "memory.md")) as f:
+            profile = f.read()[-4000:]
+    except OSError:
+        profile = "(empty)"
+    prompt = MEMORY_PROMPT.format(profile=profile, user=data["user"][:3000], reply=data["reply"][:3000])
+    try:
+        r = subprocess.run([claude_bin(), "-p", prompt, "--model", provider()[1].get("memory", "haiku"),
+                            "--tools", "", "--strict-mcp-config", "--setting-sources", "project",
+                            "--no-session-persistence"],
+                           capture_output=True, text=True, timeout=120, cwd=CACHE, env=claude_env())
+        m = re.search(r"\[.*\]", r.stdout, flags=re.S)
+        items = json.loads(m.group(0)) if m else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return
+    if isinstance(items, list) and items:
+        rag("memory-add", "-", stdin=json.dumps(items[:4]))
+
+
+def cmd_opt(name):
+    if name not in MENTOR_OPTS:
+        return
+    with state() as st:
+        o = mentor_opts(st)
+        o[name] = not o[name]
+        st["mentor_opts"] = o
+    if name == "rag" and o["rag"]:
+        rag_bg("warm")
+
+
+def cmd_opt_open(name):
+    """Right-click on a Mentor chip: open the library folder or the memory file."""
+    os.makedirs(LIBRARY, exist_ok=True)
+    if name == "rag":
+        subprocess.Popen([os.path.join(BSPDIR, "bin/AIAct"), "folder", LIBRARY], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif name == "memory":
+        path = rag("memory-init", timeout=20).strip() or os.path.join(LIBRARY, ".mentor", "memory.md")
+        subprocess.Popen([os.path.join(BSPDIR, "bin/AIAct"), "edit", path], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def mentor_view(st):
+    o = mentor_opts(st)
+    ls = library_status()
+    files, chunks = ls.get("files", 0), ls.get("chunks", 0)
+    if ls.get("indexing"):
+        rag_tip = f"Indexing {ls.get('progress', '')}…"
+    elif files:
+        rag_tip = f"Library: {files} file(s), {chunks} passages"
+    else:
+        rag_tip = "Library is empty: add documents to " + short(LIBRARY)
+    errs = len(ls.get("errors") or {})
+    if errs:
+        rag_tip += f" · {errs} file(s) couldn't be read"
+    try:
+        with open(os.path.join(LIBRARY, ".mentor", "memory.md")) as f:
+            nfacts = sum(1 for l in f if re.match(r"^\s*[-*]\s+\S", l))
+    except OSError:
+        nfacts = 0
+    return {**o,
+            "rag_tip": ("ON · " if o["rag"] else "OFF · ") + rag_tip + " (right-click: open folder)",
+            "web_tip": "Web search " + ("ON" if o["web"] else "OFF"),
+            "mem_tip": ("ON · " if o["memory"] else "OFF · ") + f"{nfacts} fact(s) remembered "
+                       "(right-click: open memory file)"}
+
+
 # --------------------------------------------------------------------------- main
 def main():
     a = sys.argv[1:]
@@ -826,11 +1150,21 @@ def main():
     elif c == "screen":
         cmd_screen()
     elif c == "copy":
-        cmd_copy()
+        cmd_copy(rest[0] if rest else None)
+    elif c == "copycode" and rest:
+        cmd_copycode(rest[0])
+    elif c == "select" and rest:
+        cmd_select(rest[0])
     elif c == "_run" and len(rest) >= 2:
         cmd_run(rest[0], rest[1])
     elif c == "_quote":
         cmd_quote_worker()
+    elif c == "_memory" and rest:
+        cmd_memory_worker(rest[0])
+    elif c == "opt" and rest:
+        cmd_opt(rest[0])
+    elif c == "opt-open" and rest:
+        cmd_opt_open(rest[0])
     else:
         print("Unknown command. See the header of this script.")
 

@@ -212,8 +212,8 @@
 		 (button :onclick "OpenApps --aiassist"
 				 :tooltip "3-vikr4-man"
 				 (label :class "infotext-pac"
-						:style "font-family: 'JetBrainsMono Nerd Font'; font-size: 15px; padding: 0 7px;"
-						:text "󰚩")))
+						:style "font-family: 'AIAssist Icon'; font-size: 15px; padding: 0 7px;"
+						:text "")))
 
 		 (eventbox :cursor "pointer"
 		 (button :onclick "OpenApps --usercard"

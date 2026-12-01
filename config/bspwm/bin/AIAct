@@ -112,7 +112,8 @@ case "$action" in
 		f="$SHOTS/shot-$(date +%H%M%S).png"
 		maim -u "$f" && echo "$f" ;;
 	notify)
-		dunstify -a AIAssist "$1" "$2" 2>/dev/null || notify-send "$1" "$2"
+		i="$HOME/.config/bspwm/config/aiassist/icon/helmet-64.png"
+		dunstify -a AIAssist -i "$i" "$1" "$2" 2>/dev/null || notify-send -i "$i" "$1" "$2"
 		echo "Notified" ;;
 	*)
 		usage ;;
