@@ -1,10 +1,10 @@
 * {
-    font: "JetBrainsMono NF Bold 9";
-    background: #1a1b26;
-    bg-alt: #222330;
-    background-alt: #1a1b26E0;
-    foreground: #c0caf5;
-    selected: #7aa2f7;
-    active: #9ece6a;
-    urgent: #f7768e;
+    font: "Terminess Nerd Font Mono Bold 10";
+    background: #1D1F28;
+    bg-alt: #1F222B;
+    background-alt: #1D1F28E0;
+    foreground: #FDFDFD;
+    selected: #556FFF;
+    active: #18E3C8;
+    urgent: #FF4971;
 }

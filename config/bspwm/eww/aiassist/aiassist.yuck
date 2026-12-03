@@ -49,7 +49,9 @@
       (button :class "ai-hbtn ai-close" :tooltip "Close" :onclick "AIAssist close" "󰅖"))))
 
 (defwidget ai-presets []
-  (box :space-evenly false
+  ;; vertical on purpose: both rows are briefly visible when the window maps; side by side
+  ;; their widths add up, the window opens ~690px wide and runs off the right screen edge
+  (box :orientation "v" :space-evenly false
     (box :visible {ai.bot == "mentor"} :hexpand true (ai-mentor-opts))
     (box :visible {ai.bot != "mentor"} :hexpand true (ai-preset-chips))))
 
@@ -187,14 +189,15 @@ AIEOF")
     (label :class "ai-term-text" :xalign 0 :wrap true :wrap-mode "wordchar" :text {ai.quote})))
 
 (defwidget ai-music []
+  ;; keep these limit-widths small: a longer title widens the window past 470px and pushes it off the screen edge
   (revealer :reveal {ai.bot == "wellwisher" && ytm.on} :transition "slidedown" :duration "200ms"
     (box :class "ai-music" :orientation "v" :space-evenly false :spacing 4
       (box :space-evenly false :spacing 10
         (box :class "ai-music-art"
           :style {ytm.art != "" ? "background-image: url('${ytm.art}')" : ""})
         (box :orientation "v" :space-evenly false :hexpand true :valign "center"
-          (label :class "ai-music-title" :xalign 0 :limit-width 34 :text {ytm.title} :tooltip {ytm.title})
-          (label :class "ai-music-artist" :xalign 0 :limit-width 38 :text {ytm.artist}))
+          (label :class "ai-music-title" :xalign 0 :limit-width 26 :text {ytm.title} :tooltip {ytm.title})
+          (label :class "ai-music-artist" :xalign 0 :limit-width 28 :text {ytm.artist}))
         (box :class "ai-music-ctl" :space-evenly false :spacing 2 :valign "center"
           (eventbox :cursor "pointer"
             (button :class "ai-music-btn" :tooltip "Previous" :onclick "YTMusic prev &" "󰒮"))

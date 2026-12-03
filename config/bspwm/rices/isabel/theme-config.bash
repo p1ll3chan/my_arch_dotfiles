@@ -103,8 +103,8 @@ geany_theme="z0mbi3-OneDark"
 # - Default (Sets a specific image as wallpaper) *Default
 # - Animated (Set an animated wallpaper. "mp4, mkv, gif")
 # - Slideshow (Change randomly every 15 minutes your wallpaper from Walls rice directory)
-ENGINE="Animated"
+ENGINE="Default"
 
 CUSTOM_DIR="/home/p1ll3chan/Pictures/wall_3"
-DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/isabel/walls/wall-02.webp"
+DEFAULT_WALL="/home/p1ll3chan/.config/bspwm/rices/isabel/walls/wall-06.webp"
 ANIMATED_WALL="/home/p1ll3chan/Documents/commands/Congif/retro-cityscape-at-sunset.1920x1080.mp4"

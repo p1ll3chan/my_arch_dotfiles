@@ -2,9 +2,10 @@
 
 A personal Manjaro BSPWM provisioning framework built around GNU Stow, modular bash installers, profile-based package manifests, and machine-specific template rendering.
 
-<div align="center">
-  <img src="desktop.png" alt="My Desktop" width="800"/>
-</div>
+<p align="center">
+  <img src="new_dotfile_intro.gif" alt="Demo animation" width="600" />
+</p>
+
 
 
 ## One-command install (bspwm rice)
